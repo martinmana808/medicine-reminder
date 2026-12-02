@@ -1,74 +1,83 @@
-# 💊 Medicine Reminder
+# Meds — medicine reminders and log
 
-A personal, installable PWA that sends push notifications when it's time to take a
-medicine. Supports interval courses ("every 8h for 7 days"), fixed daily times, and
-re-anchors interval schedules when you mark a dose **Taken**. Free to host and run.
+An installable web app (PWA). Anyone signs in with Google, adds their own
+medicines, gets a notification when it's time, and can always check "did I take
+it?" and "when's the next one?". English and Spanish. Free to host and run.
 
-See the design spec: [`docs/superpowers/specs/2026-05-29-medicine-reminder-design.md`](docs/superpowers/specs/2026-05-29-medicine-reminder-design.md).
+- **Live:** https://medicine-reminder-pink.vercel.app
+- **Design:** [`docs/superpowers/specs/2026-12-02-accounts-and-dose-rules-design.md`](docs/superpowers/specs/2026-12-02-accounts-and-dose-rules-design.md)
+  (v1 single-user design: `2026-05-29-medicine-reminder-design.md`)
 
-## 🟢 Live
+## Dose rules
 
-**https://medicine-reminder-pink.vercel.app**
+- **Fixed times** (e.g. 08:00 and 20:00) never move.
+- **Every X hours**: a plain **Taken** keeps the plan; **Taken at…** with a time
+  moves it (next = that time + X). A dose never marked keeps the plan.
+- A plain **Taken** counts for the dose whose time is closest. If that one is
+  already taken, nothing is logged ("Already taken at 09:00").
+- When the next dose comes due, an earlier unmarked dose is closed as missed.
+- After a gap (clock down), one reminder for the latest slot, no backlog.
 
-Deployed on Vercel with a Neon Postgres database. The reminder heartbeat runs via
-**Upstash QStash** (a reliable managed scheduler, every 5 minutes) which calls
-`/api/cron` with the secret forwarded as the `X-Cron-Secret` header. A GitHub
-Actions workflow exists as a secondary backstop. To enable push notifications,
-open the URL on your phone, **Add to Home Screen**, then
-**Settings → Enable notifications**.
+All of this lives in `lib/schedule.ts` (pure, unit-tested) and `lib/repo.ts`.
 
 ## Stack
 
-Next.js (App Router) · Web Push (VAPID) · Neon Postgres · Vercel · external 1-min cron.
+Next.js 16 (App Router, `proxy.ts`) · Better Auth (Google) · Neon Postgres ·
+Web Push (VAPID) · Vercel · Upstash QStash.
 
-## Local setup
+## Reminder clocks
 
-1. **Install deps** (already done if you scaffolded): `npm install`
-2. **Database** — create a free Neon Postgres database (Vercel Marketplace or
-   neon.tech) and put its connection string in `.env.local` as `DATABASE_URL`.
-3. **VAPID keys** — already generated into `.env.local`. To regenerate:
-   `npx web-push generate-vapid-keys` (set both `VAPID_PUBLIC_KEY` and
-   `NEXT_PUBLIC_VAPID_PUBLIC_KEY` to the public key).
-4. **Migrate**: `npm run migrate`
-5. **Run**: `npm run dev`, open http://localhost:3000
+Both run the same idempotent sweep over every user's medicines:
 
-> Push notifications require HTTPS (or `localhost`). To test push on your phone,
-> deploy first (Vercel gives you HTTPS).
+1. **Primary:** QStash schedule every 5 min → `GET /api/cron` (secret forwarded as
+   `X-Cron-Secret`).
+2. **Backup:** Vercel Schedules (`vercel.json`) every 15 min → `GET /api/cron/backup`
+   (`Authorization: Bearer $CRON_SECRET`). If QStash hasn't run for 30 min, the
+   backup pushes one alert a day to `ADMIN_EMAIL`'s devices.
 
-## Deploy (all free tiers)
+## Offline
 
-1. Push this repo to GitHub and import it into **Vercel** (Hobby plan).
-2. Add a **Neon** database from the Vercel Marketplace (sets `DATABASE_URL`).
-3. In Vercel project settings → Environment Variables, add:
-   `VAPID_PUBLIC_KEY`, `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`,
-   `VAPID_SUBJECT`, `CRON_SECRET` (copy from `.env.local`).
-4. Deploy, then run the migration against the production DB:
-   `DATABASE_URL="<prod url>" npm run migrate`
-5. **Heartbeat:** already configured via GitHub Actions
-   (`.github/workflows/cron.yml`) using the `CRON_URL` and `CRON_SECRET` repo
-   secrets. For to-the-minute precision, optionally add a free
-   [cron-job.org](https://cron-job.org) job that GETs
-   `https://<your-app>.vercel.app/api/cron?secret=<CRON_SECRET>` every minute.
+Every dose change (Taken, Taken at…, undo, history edits, snooze, notification
+buttons) is saved on the phone first (IndexedDB outbox) and sent to
+`POST /api/actions` with a client id; replays are ignored. Pages fall back to the
+last copy seen when offline.
 
-## Use it
+## Local development
 
-1. Open the app on your phone and **Add to Home Screen** (install the PWA).
-2. Open it from the home screen → **Settings → Enable notifications**.
-3. Tap **Send test notification** to confirm push works.
-4. Add medicines. Reminders fire at each scheduled time; tap **Taken** on the
-   notification (or in the app) to log the dose and re-anchor interval schedules.
+Never point local work or tests at production. `.env.local` holds production
+values; `.env.development.local` overrides them for `next dev`:
 
-## Scripts
+```
+DATABASE_URL=postgres://<you>@localhost:5432/meds_dev
+BETTER_AUTH_URL=http://localhost:3000
+BETTER_AUTH_SECRET=<openssl rand -base64 32>
+DEV_PASSWORD_LOGIN=1        # email+password sign-in, dev only
+GOOGLE_CLIENT_ID=...        # optional locally
+GOOGLE_CLIENT_SECRET=...
+```
 
-- `npm run dev` — dev server
-- `npm run build` / `npm start` — production build / serve
-- `npm test` — Vitest (scheduling logic)
-- `npm run migrate` — apply `lib/schema.sql`
-- `npm run gen:icons` — regenerate app icons
+```
+createdb meds_dev && createdb meds_test
+npm run migrate                                                    # meds_dev
+DATABASE_URL=postgres://localhost:5432/meds_test npm run migrate   # test db
+npm run dev
+TEST_DATABASE_URL=postgres://localhost:5432/meds_test npm test    # 47 tests
+```
 
-## Notes / v1 scope
+## Deploy
 
-- Single user, no authentication. The `/api/cron` endpoint is protected by
-  `CRON_SECRET`.
-- Editing a medicine recomputes its next dose from the new schedule.
-- **Snooze** reschedules the reminder 10 minutes out.
+Manual (the repo isn't connected for auto-deploy):
+
+```
+DATABASE_URL="<neon non-pooling url>" npm run migrate   # back up first
+npx vercel@latest deploy --prod
+```
+
+Production env: `DATABASE_URL`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`,
+`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `VAPID_PUBLIC_KEY`,
+`NEXT_PUBLIC_VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`,
+`CRON_SECRET`, `ADMIN_EMAIL`, `QSTASH_*`.
+
+Google OAuth client (Google Cloud → Auth → Clients, Web application) redirect
+URIs: `https://medicine-reminder-pink.vercel.app/api/auth/callback/google` and
+`http://localhost:3000/api/auth/callback/google`.
