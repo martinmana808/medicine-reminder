@@ -1,7 +1,11 @@
-// Applies lib/schema.sql to the database in DATABASE_URL.
-// Loads .env.local automatically if present.
+// Creates Better Auth's tables, then applies lib/schema.sql.
+//
+// Database: DATABASE_URL from the environment, else .env.development.local
+// (the local dev database), else .env.local. To migrate production, pass it
+// explicitly:  DATABASE_URL="<neon non-pooling url>" npm run migrate
 import { readFileSync, existsSync } from "node:fs";
 import pg from "pg";
+import { getMigrations } from "better-auth/db/migration";
 
 function loadEnv(file) {
   if (!existsSync(file)) return;
@@ -19,34 +23,40 @@ function loadEnv(file) {
   }
 }
 
+loadEnv(new URL("../.env.development.local", import.meta.url).pathname);
 loadEnv(new URL("../.env.local", import.meta.url).pathname);
 
 const connectionString = process.env.DATABASE_URL;
 if (!connectionString) {
-  console.error("DATABASE_URL is not set (add it to .env.local).");
+  console.error("DATABASE_URL is not set.");
   process.exit(1);
 }
 
 const isLocal =
   connectionString.includes("localhost") ||
-  connectionString.includes("127.0.0.1");
-const sql = readFileSync(
-  new URL("../lib/schema.sql", import.meta.url).pathname,
-  "utf8",
-);
+  connectionString.includes("127.0.0.1") ||
+  connectionString.includes("@/");
+const ssl = isLocal ? false : { rejectUnauthorized: false };
+console.log(`Migrating ${isLocal ? "LOCAL" : "REMOTE"} database…`);
 
-const client = new pg.Client({
-  connectionString,
-  ssl: isLocal ? false : { rejectUnauthorized: false },
-});
-
+const pool = new pg.Pool({ connectionString, ssl, max: 1 });
 try {
-  await client.connect();
-  await client.query(sql);
+  const { toBeCreated, toBeAdded, runMigrations } = await getMigrations({
+    database: pool,
+  });
+  if (toBeCreated.length || toBeAdded.length) {
+    await runMigrations();
+    console.log(
+      "Auth tables:",
+      toBeCreated.map((t) => t.table).join(", ") || "(columns added)",
+    );
+  }
+  const sql = readFileSync(new URL("../lib/schema.sql", import.meta.url).pathname, "utf8");
+  await pool.query(sql);
   console.log("Migration applied successfully.");
 } catch (err) {
   console.error("Migration failed:", err.message);
-  process.exit(1);
+  process.exitCode = 1;
 } finally {
-  await client.end();
+  await pool.end();
 }

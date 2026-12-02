@@ -1,14 +1,33 @@
-create table if not exists settings (
-  id int primary key default 1,
-  timezone text not null default 'UTC',
-  constraint settings_singleton check (id = 1)
-);
-insert into settings (id, timezone) values (1, 'UTC') on conflict (id) do nothing;
+-- Medicine Reminder v2 schema (multi-user). Applied after Better Auth's own
+-- tables ("user", session, account, verification) exist. Idempotent.
 
-alter table settings add column if not exists language text not null default 'en';
+-- v1 was single-user with no owner column. v2 starts from scratch (decided
+-- 2026-12-02): if v1 tables are present, drop them. Back up before migrating.
+do $$
+begin
+  if exists (
+    select 1 from information_schema.tables
+    where table_schema = current_schema() and table_name = 'medicines'
+  ) and not exists (
+    select 1 from information_schema.columns
+    where table_schema = current_schema() and table_name = 'medicines'
+      and column_name = 'user_id'
+  ) then
+    drop table if exists doses, medicines, push_subscriptions, settings cascade;
+  end if;
+end $$;
+
+create table if not exists user_settings (
+  user_id text primary key references "user"(id) on delete cascade,
+  timezone text not null default 'UTC',
+  language text not null default 'en' check (language in ('en', 'es')),
+  onboarded boolean not null default false,
+  updated_at timestamptz not null default now()
+);
 
 create table if not exists medicines (
   id serial primary key,
+  user_id text not null references "user"(id) on delete cascade,
   name text not null,
   type text not null check (type in ('interval', 'daily')),
   interval_hours numeric,
@@ -19,29 +38,44 @@ create table if not exists medicines (
   active boolean not null default true,
   created_at timestamptz not null default now()
 );
+create index if not exists idx_medicines_user on medicines (user_id);
+create index if not exists idx_medicines_due on medicines (active, next_due_at);
 
+-- One row per dose slot that has come due (or was taken early).
+-- time_entered: the person typed the time ("Taken at…") rather than a plain tap.
+-- remind_at: snooze — re-send this dose's reminder at that time.
 create table if not exists doses (
   id serial primary key,
   medicine_id int not null references medicines(id) on delete cascade,
   scheduled_at timestamptz not null,
-  status text not null default 'due' check (status in ('due', 'taken', 'skipped')),
+  status text not null default 'due' check (status in ('due', 'taken', 'missed')),
   taken_at timestamptz,
+  time_entered boolean not null default false,
+  remind_at timestamptz,
   created_at timestamptz not null default now(),
   unique (medicine_id, scheduled_at)
 );
-
--- 'scheduled' doses come from the cron heartbeat; 'manual' doses are ad-hoc
--- "mark taken" actions. prev_next_due_at stores the medicine's next_due_at at the
--- moment of taking so an undo can restore it exactly.
-alter table doses add column if not exists source text not null default 'scheduled';
-alter table doses add column if not exists prev_next_due_at timestamptz;
+create index if not exists idx_doses_medicine on doses (medicine_id, scheduled_at desc);
+create index if not exists idx_doses_remind on doses (remind_at) where remind_at is not null;
 
 create table if not exists push_subscriptions (
   endpoint text primary key,
+  user_id text not null references "user"(id) on delete cascade,
   p256dh text not null,
   auth text not null,
   created_at timestamptz not null default now()
 );
+create index if not exists idx_push_user on push_subscriptions (user_id);
 
-create index if not exists idx_medicines_due on medicines (active, next_due_at);
-create index if not exists idx_doses_medicine on doses (medicine_id, scheduled_at desc);
+-- Offline actions carry a client id; applying one twice is a no-op.
+create table if not exists client_actions (
+  id text primary key,
+  user_id text not null,
+  created_at timestamptz not null default now()
+);
+
+-- Last run of each reminder clock ('qstash', 'vercel') and last admin alert ('alert').
+create table if not exists heartbeat (
+  name text primary key,
+  at timestamptz not null
+);

@@ -1,14 +1,19 @@
 import { DateTime } from "luxon";
 
 /**
- * Pure scheduling logic for medicine doses.
+ * Pure scheduling logic for medicine doses. No database, no clock: every
+ * function takes `now` (and the user's timezone) explicitly, so it is fully
+ * deterministic and testable.
  *
- * Two schedule types:
- *  - "interval": every `intervalHours` hours, re-anchored when a dose is taken.
- *  - "daily":    one or more fixed clock times per day (in the user's timezone),
- *                clock-based and not affected by when a dose is actually taken.
+ * Two kinds of medicine:
+ *  - "interval": every `intervalHours` hours.
+ *  - "daily":    one or more fixed clock times a day, in the user's timezone.
  *
- * All instants are JS `Date` (UTC). Timezone only matters for daily clock times.
+ * Rule C (every-X-hours medicines):
+ *  - a plain "Taken" keeps the plan (the plan counts from the scheduled slot);
+ *  - "Taken at…" with a time entered moves the plan (it counts from that time);
+ *  - a dose never marked keeps the plan (counts from its scheduled slot).
+ * Fixed-time medicines never move.
  */
 export interface ScheduleSpec {
   type: "interval" | "daily";
@@ -16,127 +21,134 @@ export interface ScheduleSpec {
   dailyTimes: string[] | null; // e.g. ["08:00", "20:00"]
 }
 
+export type DoseStatus = "due" | "taken" | "missed";
+
+export interface DoseLike {
+  scheduledAt: Date;
+  status: DoseStatus;
+  takenAt: Date | null;
+  /** True when the person entered the time ("Taken at…"), false for a plain tap. */
+  timeEntered: boolean;
+}
+
 const HOUR_MS = 3_600_000;
 
+/** A slot this recently in the past still counts as "now" when a medicine is added. */
+export const START_GRACE_MS = 30 * 60_000;
+
+function intervalMs(spec: ScheduleSpec): number {
+  return spec.intervalHours! * HOUR_MS;
+}
+
 /** The soonest instant strictly after `after` whose local time matches one of `times`. */
-export function nextDailyOccurrence(
-  after: Date,
-  times: string[],
-  tz: string,
-): Date {
+export function nextDailyOccurrence(after: Date, times: string[], tz: string): Date {
   const sorted = [...times].sort();
   const base = DateTime.fromJSDate(after, { zone: tz });
-  for (let offset = 0; offset <= 1; offset++) {
+  for (let offset = 0; offset <= 2; offset++) {
     const day = base.plus({ days: offset });
     for (const t of sorted) {
       const [hh, mm] = t.split(":").map(Number);
-      const cand = day.set({
-        hour: hh,
-        minute: mm,
-        second: 0,
-        millisecond: 0,
-      });
+      const cand = day.set({ hour: hh, minute: mm, second: 0, millisecond: 0 });
       if (cand.toMillis() > after.getTime()) return cand.toUTC().toJSDate();
     }
   }
-  // Unreachable in practice (tomorrow's earliest time is always ahead), kept for safety.
-  const [hh, mm] = sorted[0].split(":").map(Number);
-  return base
-    .plus({ days: 1 })
-    .set({ hour: hh, minute: mm, second: 0, millisecond: 0 })
-    .toUTC()
-    .toJSDate();
+  throw new Error("nextDailyOccurrence: no occurrence found");
 }
 
-/**
- * Initial `next_due_at` for a newly created/edited medicine.
- *
- * Interval meds anchor on their start time. Daily meds use the next clock
- * occurrence after the later of `startAt` and `now` — so editing a daily med in
- * the afternoon never produces a `next_due_at` in the past (e.g. "today 1 PM"
- * when it's already 4 PM); it lands on the next future slot instead.
- */
-export function firstDueAt(
-  spec: ScheduleSpec,
-  startAt: Date,
-  tz: string,
-  now: Date,
-): Date {
-  if (spec.type === "interval") return startAt;
-  const anchor =
-    startAt.getTime() > now.getTime()
-      ? new Date(startAt.getTime() - 1) // future start: include an exact match
-      : now; // past/now start: next slot strictly after now
+/** What the plan counts from after this dose (see rule C above). */
+export function planAnchor(spec: ScheduleSpec, d: DoseLike): Date {
+  if (spec.type === "interval" && d.status === "taken" && d.timeEntered && d.takenAt) {
+    return d.takenAt;
+  }
+  return d.scheduledAt;
+}
+
+/** The next slot on the plan after `anchor`. */
+export function slotAfter(spec: ScheduleSpec, anchor: Date, tz: string): Date {
+  if (spec.type === "interval") return new Date(anchor.getTime() + intervalMs(spec));
   return nextDailyOccurrence(anchor, spec.dailyTimes!, tz);
 }
 
-/** `next_due_at` after a due dose has fired (regardless of whether it was taken). */
-export function advanceAfterFire(
-  spec: ScheduleSpec,
-  scheduledAt: Date,
-  tz: string,
-): Date {
+/**
+ * First reminder for a new or edited medicine: the earliest slot on its plan
+ * that is at or after the start and no more than START_GRACE_MS in the past.
+ * A start date in the past is never back-filled.
+ */
+export function firstSlot(spec: ScheduleSpec, startAt: Date, now: Date, tz: string): Date {
+  const floor = Math.max(startAt.getTime(), now.getTime() - START_GRACE_MS);
   if (spec.type === "interval") {
-    return new Date(scheduledAt.getTime() + spec.intervalHours! * HOUR_MS);
+    const step = intervalMs(spec);
+    if (startAt.getTime() >= floor) return startAt;
+    const k = Math.ceil((floor - startAt.getTime()) / step);
+    return new Date(startAt.getTime() + k * step);
   }
-  return nextDailyOccurrence(scheduledAt, spec.dailyTimes!, tz);
-}
-
-/** `next_due_at` after the user marks a dose taken at `takenAt`. */
-export function reanchorAfterTaken(
-  spec: ScheduleSpec,
-  takenAt: Date,
-  currentNextDue: Date | null,
-): Date | null {
-  if (spec.type === "interval") {
-    return new Date(takenAt.getTime() + spec.intervalHours! * HOUR_MS);
-  }
-  return currentNextDue; // daily clock schedule is unaffected
+  return nextDailyOccurrence(new Date(floor - 1), spec.dailyTimes!, tz);
 }
 
 /**
- * Context for deriving the next dose: the most recent actual intake time
- * (drives interval re-anchoring) and the most recent materialized slot
- * (drives the daily clock cursor).
+ * The single source of truth for a medicine's next dose, derived from the most
+ * recent dose slot (whatever its status). Never returns a time at or before
+ * that slot, so the plan always moves forward.
  */
-export interface RecomputeCtx {
-  lastTakenAt: Date | null;
-  lastSlotAt: Date | null;
-}
-
-/**
- * The single source of truth for a medicine's next dose. Pure and deterministic:
- * given the schedule and what has actually happened, it always returns the same
- * answer — so every mutation (take, undo, delete, edit, cron) can just call this
- * instead of nudging stored state around.
- *
- *  - interval: re-anchors from the last actual intake (or the start if none),
- *    so "every 8h" counts from when you really took it.
- *  - daily: walks the fixed clock grid forward from the last materialized slot,
- *    independent of when you physically took anything.
- */
-export function recomputeNextDue(
+export function nextDue(
   spec: ScheduleSpec,
   startAt: Date,
-  ctx: RecomputeCtx,
+  latest: DoseLike | null,
   now: Date,
   tz: string,
 ): Date {
-  if (spec.type === "interval") {
-    const base = ctx.lastTakenAt ?? startAt;
-    return new Date(base.getTime() + spec.intervalHours! * HOUR_MS);
-  }
-  if (ctx.lastSlotAt) {
-    return nextDailyOccurrence(ctx.lastSlotAt, spec.dailyTimes!, tz);
-  }
-  return firstDueAt(spec, startAt, tz, now);
+  if (!latest) return firstSlot(spec, startAt, now, tz);
+  const cand = slotAfter(spec, planAnchor(spec, latest), tz);
+  if (cand.getTime() > latest.scheduledAt.getTime()) return cand;
+  return slotAfter(spec, latest.scheduledAt, tz);
 }
 
-/** A course is finished once its next dose would fall past the end date. */
-export function isCourseFinished(
-  nextDueAt: Date | null,
-  endAt: Date | null,
-): boolean {
-  if (!nextDueAt || !endAt) return false;
-  return nextDueAt.getTime() > endAt.getTime();
+/**
+ * When the reminder clock finds a dose that is due (`due` <= now), it reminds
+ * for the most recent slot on the plan at or before now, skipping any slots
+ * that passed while no clock was running.
+ */
+export function catchUpSlot(spec: ScheduleSpec, due: Date, now: Date, tz: string): Date {
+  if (due.getTime() >= now.getTime()) return due;
+  if (spec.type === "interval") {
+    const step = intervalMs(spec);
+    const k = Math.floor((now.getTime() - due.getTime()) / step);
+    return new Date(due.getTime() + k * step);
+  }
+  // Daily: jump close to now by whole days first, then walk the clock times.
+  let s = due;
+  const daysBehind = Math.floor((now.getTime() - due.getTime()) / (24 * HOUR_MS)) - 1;
+  if (daysBehind > 0) {
+    s = DateTime.fromJSDate(due, { zone: tz }).plus({ days: daysBehind }).toUTC().toJSDate();
+  }
+  for (let i = 0; i < 1000; i++) {
+    const n = nextDailyOccurrence(s, spec.dailyTimes!, tz);
+    if (n.getTime() > now.getTime()) break;
+    s = n;
+  }
+  return s;
+}
+
+/**
+ * Which dose a "Taken" at time `at` counts for: the one whose time is closest.
+ * `prev` is the most recent dose slot, `next` the upcoming one. A tie goes to
+ * the earlier dose.
+ */
+export function takeTarget(
+  prev: DoseLike | null,
+  next: Date | null,
+  at: Date,
+): "prev" | "next" | null {
+  if (!prev && !next) return null;
+  if (!prev) return "next";
+  if (!next) return "prev";
+  const dPrev = Math.abs(at.getTime() - prev.scheduledAt.getTime());
+  const dNext = Math.abs(next.getTime() - at.getTime());
+  return dNext < dPrev ? "next" : "prev";
+}
+
+/** A course is finished once its next dose would fall after the end date. */
+export function isCourseFinished(next: Date | null, endAt: Date | null): boolean {
+  if (!next || !endAt) return false;
+  return next.getTime() > endAt.getTime();
 }
