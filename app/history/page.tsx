@@ -1,40 +1,62 @@
-import { getLanguage, getTimezone, listRecentDoses } from "@/lib/repo";
-import { fmtDateTime } from "@/lib/format";
+import { redirect } from "next/navigation";
+import { requireUser } from "@/lib/session";
+import { listHistory } from "@/lib/repo";
+import { dayKey, fmtDay, fmtTime } from "@/lib/format";
 import { t } from "@/lib/i18n";
-import { DoseHistoryRow } from "@/components/DoseHistoryRow";
+import { HistoryRow } from "@/components/HistoryRow";
+import { HistoryHint } from "@/components/HistoryHint";
+import type { DoseWithMedicine } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "History" };
 
 export default async function HistoryPage() {
-  const [doses, tz, lang] = await Promise.all([
-    listRecentDoses(100),
-    getTimezone(),
-    getLanguage(),
-  ]);
+  const user = await requireUser();
+  if (!user.onboarded) redirect("/welcome");
+  const { language: lang, timezone: tz } = user;
+  const now = new Date();
+  const doses = (await listHistory(user.id, 300)).filter((d) => d.scheduledAt.getTime() <= now.getTime() || d.status === "taken");
+
+  const days: { key: string; label: string; items: DoseWithMedicine[] }[] = [];
+  for (const d of doses) {
+    const key = dayKey(d.scheduledAt, tz);
+    let day = days.find((x) => x.key === key);
+    if (!day) {
+      day = { key, label: fmtDay(d.scheduledAt, tz, now, lang), items: [] };
+      days.push(day);
+    }
+    day.items.push(d);
+  }
 
   return (
-    <div className="space-y-4">
-      <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-        {t(lang, "history.title")}
-      </h1>
-      {doses.length === 0 ? (
-        <p className="text-slate-500">{t(lang, "history.empty")}</p>
+    <div className="space-y-10">
+      <h1 className="text-5xl font-black tracking-tighter">{t(lang, "history.title")}</h1>
+      {days.length === 0 ? (
+        <p className="text-ink/60">{t(lang, "history.empty")}</p>
       ) : (
-        <ul className="divide-y divide-slate-100 rounded-2xl border border-slate-200 bg-white shadow-sm">
-          {doses.map((d) => (
-            <DoseHistoryRow
-              key={d.id}
-              id={d.id}
-              medicineName={d.medicineName}
-              status={d.status}
-              lang={lang}
-              scheduledLabel={fmtDateTime(d.scheduledAt, tz, lang)}
-              takenLabel={d.takenAt ? fmtDateTime(d.takenAt, tz, lang) : null}
-              takenAtIso={(d.takenAt ?? d.scheduledAt).toISOString()}
-            />
+        <>
+          <HistoryHint text={t(lang, "history.hint")} />
+          {days.map((day) => (
+            <section key={day.key} className="space-y-1">
+              <p className="label">{day.label}</p>
+              <ul className="border-t-2 border-ink">
+                {day.items.map((d) => (
+                  <HistoryRow
+                    key={d.id}
+                    doseId={d.id}
+                    medicineName={d.medicineName}
+                    status={d.status}
+                    dueTime={fmtTime(d.scheduledAt, tz, lang)}
+                    dueIso={d.scheduledAt.toISOString()}
+                    takenTime={d.takenAt ? fmtTime(d.takenAt, tz, lang) : null}
+                    timeEntered={d.timeEntered}
+                    lang={lang}
+                  />
+                ))}
+              </ul>
+            </section>
           ))}
-        </ul>
+        </>
       )}
     </div>
   );

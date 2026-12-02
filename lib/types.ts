@@ -1,8 +1,12 @@
+import type { DoseStatus } from "./schedule";
+import type { Lang } from "./i18n";
+
 export type ScheduleType = "interval" | "daily";
-export type DoseStatus = "due" | "taken" | "skipped";
+export type { DoseStatus };
 
 export interface Medicine {
   id: number;
+  userId: string;
   name: string;
   type: ScheduleType;
   intervalHours: number | null;
@@ -20,11 +24,17 @@ export interface Dose {
   scheduledAt: Date;
   status: DoseStatus;
   takenAt: Date | null;
-  createdAt: Date;
+  timeEntered: boolean;
 }
 
 export interface DoseWithMedicine extends Dose {
   medicineName: string;
+}
+
+export interface UserSettings {
+  timezone: string;
+  language: Lang;
+  onboarded: boolean;
 }
 
 export interface PushSubscriptionRecord {

@@ -18,24 +18,45 @@ export type MedicineFormInitial = {
 
 function toDateTimeLocal(d: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(
-    d.getHours(),
-  )}:${pad(d.getMinutes())}`;
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(
+    d.getMinutes(),
+  )}`;
 }
 
-function defaultStart(): string {
+function nowLocal(): string {
   const d = new Date();
   d.setSeconds(0, 0);
   return toDateTimeLocal(d);
 }
 
-export function MedicineForm({
-  initial,
-  lang,
+function Segmented<T extends string>({
+  value,
+  options,
+  onChange,
 }: {
-  initial?: MedicineFormInitial;
-  lang: Lang;
+  value: T;
+  options: { value: T; label: string }[];
+  onChange: (v: T) => void;
 }) {
+  return (
+    <div className="flex gap-2" role="radiogroup">
+      {options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          role="radio"
+          aria-checked={value === o.value}
+          onClick={() => onChange(o.value)}
+          className={`pill flex-1 ${value === o.value ? "pill-solid" : "pill-soft"}`}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function MedicineForm({ initial, lang }: { initial?: MedicineFormInitial; lang: Lang }) {
   const router = useRouter();
   const isEdit = !!initial;
 
@@ -44,15 +65,11 @@ export function MedicineForm({
   const [intervalHours, setIntervalHours] = useState(
     initial?.intervalHours != null ? String(initial.intervalHours) : "8",
   );
-  const [dailyTimes, setDailyTimes] = useState(
-    initial?.dailyTimes?.join(", ") ?? "08:00",
-  );
+  const [times, setTimes] = useState<string[]>(initial?.dailyTimes ?? ["08:00"]);
   const [startAt, setStartAt] = useState(
-    initial ? toDateTimeLocal(new Date(initial.startAtIso)) : defaultStart(),
+    initial ? toDateTimeLocal(new Date(initial.startAtIso)) : nowLocal(),
   );
-  const [ongoing, setOngoing] = useState(
-    initial ? initial.durationDays == null : false,
-  );
+  const [ongoing, setOngoing] = useState(initial ? initial.durationDays == null : false);
   const [durationDays, setDurationDays] = useState(
     initial?.durationDays != null ? String(initial.durationDays) : "7",
   );
@@ -62,33 +79,29 @@ export function MedicineForm({
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    if (!navigator.onLine) {
+      setError(t(lang, "form.offline"));
+      return;
+    }
     setSaving(true);
-
     const body = {
       name,
       type,
       intervalHours: type === "interval" ? Number(intervalHours) : null,
-      dailyTimes:
-        type === "daily"
-          ? dailyTimes
-              .split(",")
-              .map((t) => t.trim())
-              .filter(Boolean)
-          : null,
+      dailyTimes: type === "daily" ? times.filter(Boolean) : null,
       startAt: new Date(startAt).toISOString(),
       durationDays: ongoing ? null : Number(durationDays),
     };
-
-    const res = await fetch(
-      isEdit ? `/api/medicines/${initial!.id}` : "/api/medicines",
-      {
-        method: isEdit ? "PUT" : "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(body),
-      },
-    );
+    const res = await fetch(isEdit ? `/api/medicines/${initial!.id}` : "/api/medicines", {
+      method: isEdit ? "PUT" : "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }).catch(() => null);
     setSaving(false);
-
+    if (!res) {
+      setError(t(lang, "form.offline"));
+      return;
+    }
     if (!res.ok) {
       setError(t(lang, "form.error"));
       return;
@@ -97,77 +110,96 @@ export function MedicineForm({
     router.refresh();
   }
 
-  const field =
-    "w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-500 focus:ring-1 focus:ring-teal-500 focus:outline-none";
-  const label = "block text-sm font-medium text-slate-700 mb-1";
-
   return (
-    <form onSubmit={submit} className="space-y-5">
-      <div>
-        <label className={label}>{t(lang, "form.name")}</label>
+    <form onSubmit={submit} className="space-y-8">
+      <div className="space-y-2">
+        <label className="label block" htmlFor="name">
+          {t(lang, "form.name")}
+        </label>
         <input
-          className={field}
+          id="name"
+          className="field"
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder={t(lang, "form.namePlaceholder")}
+          autoComplete="off"
           required
         />
       </div>
 
-      <div>
-        <label className={label}>{t(lang, "form.schedule")}</label>
-        <div className="flex gap-2">
-          {(["interval", "daily"] as Type[]).map((opt) => (
-            <button
-              key={opt}
-              type="button"
-              onClick={() => setType(opt)}
-              className={`flex-1 rounded-lg px-3 py-2 text-sm font-medium border ${
-                type === opt
-                  ? "bg-teal-600 border-teal-600 text-white shadow-sm"
-                  : "bg-white border-slate-300 text-slate-600 hover:bg-slate-50"
-              }`}
-            >
-              {opt === "interval"
-                ? t(lang, "form.everyXHours")
-                : t(lang, "form.fixedDailyTimes")}
-            </button>
-          ))}
-        </div>
+      <div className="space-y-2">
+        <p className="label">{t(lang, "form.how")}</p>
+        <Segmented
+          value={type}
+          onChange={setType}
+          options={[
+            { value: "interval", label: t(lang, "form.every") },
+            { value: "daily", label: t(lang, "form.fixed") },
+          ]}
+        />
       </div>
 
       {type === "interval" ? (
-        <div>
-          <label className={label}>{t(lang, "form.repeatEvery")}</label>
+        <div className="space-y-2">
+          <label className="label block" htmlFor="hours">
+            {t(lang, "form.hours")}
+          </label>
           <input
-            className={field}
+            id="hours"
+            className="field tabular"
             type="number"
+            inputMode="decimal"
             min="0.5"
+            max="168"
             step="0.5"
             value={intervalHours}
             onChange={(e) => setIntervalHours(e.target.value)}
+            required
           />
         </div>
       ) : (
-        <div>
-          <label className={label}>{t(lang, "form.times")}</label>
-          <input
-            className={field}
-            value={dailyTimes}
-            onChange={(e) => setDailyTimes(e.target.value)}
-            placeholder="08:00, 20:00"
-          />
+        <div className="space-y-2">
+          <p className="label">{t(lang, "form.times")}</p>
+          <div className="space-y-2">
+            {times.map((tm, i) => (
+              <div key={i} className="flex items-center gap-2">
+                <input
+                  type="time"
+                  className="field tabular"
+                  value={tm}
+                  onChange={(e) => setTimes(times.map((x, j) => (j === i ? e.target.value : x)))}
+                  required
+                />
+                {times.length > 1 && (
+                  <button
+                    type="button"
+                    aria-label="Remove"
+                    className="pill pill-soft !px-4"
+                    onClick={() => setTimes(times.filter((_, j) => j !== i))}
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="pill text-ink/60 !px-0"
+            onClick={() => setTimes([...times, ""])}
+          >
+            {t(lang, "form.addTime")}
+          </button>
         </div>
       )}
 
-      <div>
-        <label className={label}>
-          {type === "interval"
-            ? t(lang, "form.firstDose")
-            : t(lang, "form.startFrom")}
+      <div className="space-y-2">
+        <label className="label block" htmlFor="start">
+          {type === "interval" ? t(lang, "form.firstDose") : t(lang, "form.start")}
         </label>
         <input
-          className={field}
+          id="start"
+          className="field tabular"
           type="datetime-local"
           value={startAt}
           onChange={(e) => setStartAt(e.target.value)}
@@ -175,42 +207,38 @@ export function MedicineForm({
         />
       </div>
 
-      <div>
-        <label className="flex items-center gap-2 text-sm text-slate-700">
-          <input
-            type="checkbox"
-            checked={ongoing}
-            onChange={(e) => setOngoing(e.target.checked)}
-            className="accent-teal-600"
-          />
-          {t(lang, "form.ongoing")}
-        </label>
+      <div className="space-y-2">
+        <p className="label">{t(lang, "form.howLong")}</p>
+        <Segmented
+          value={ongoing ? "ongoing" : "days"}
+          onChange={(v) => setOngoing(v === "ongoing")}
+          options={[
+            { value: "days", label: t(lang, "form.forDays") },
+            { value: "ongoing", label: t(lang, "form.ongoing") },
+          ]}
+        />
         {!ongoing && (
-          <div className="mt-2">
-            <label className={label}>{t(lang, "form.courseLength")}</label>
+          <div className="flex items-center gap-3 pt-2">
             <input
-              className={field}
+              className="field tabular !w-28"
               type="number"
+              inputMode="numeric"
               min="1"
+              max="3650"
               value={durationDays}
               onChange={(e) => setDurationDays(e.target.value)}
+              aria-label={t(lang, "form.days")}
+              required
             />
+            <span className="text-ink/60">{t(lang, "form.days").toLowerCase()}</span>
           </div>
         )}
       </div>
 
-      {error && <p className="text-sm text-red-600">{error}</p>}
+      {error && <p className="text-sm text-alert">{error}</p>}
 
-      <button
-        type="submit"
-        disabled={saving}
-        className="w-full rounded-lg bg-teal-600 px-4 py-2.5 font-semibold text-white shadow-sm hover:bg-teal-700 disabled:opacity-50"
-      >
-        {saving
-          ? t(lang, "common.saving")
-          : isEdit
-            ? t(lang, "form.saveChanges")
-            : t(lang, "form.addMedicine")}
+      <button type="submit" disabled={saving} className="pill pill-solid w-full !py-4">
+        {saving ? t(lang, "common.saving") : isEdit ? t(lang, "form.save") : t(lang, "form.add")}
       </button>
     </form>
   );

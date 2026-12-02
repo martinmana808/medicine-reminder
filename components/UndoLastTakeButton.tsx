@@ -2,41 +2,23 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { submitAction } from "@/lib/outbox";
+import { toast } from "@/lib/toast";
 import { t, type Lang } from "@/lib/i18n";
 
-export function UndoLastTakeButton({
-  medicineId,
-  lang,
-}: {
-  medicineId: number;
-  lang: Lang;
-}) {
+export function UndoLastTakeButton({ medicineId, lang }: { medicineId: number; lang: Lang }) {
   const router = useRouter();
-  const [loading, setLoading] = useState(false);
-  const [msg, setMsg] = useState<string | null>(null);
-
+  const [busy, setBusy] = useState(false);
   async function undo() {
-    setLoading(true);
-    setMsg(null);
-    const res = await fetch(`/api/medicines/${medicineId}/undo-last`, {
-      method: "POST",
-    });
-    const data = await res.json().catch(() => ({}));
-    setMsg(data.undone ? t(lang, "edit.undone") : t(lang, "edit.nothingToUndo"));
-    router.refresh();
-    setLoading(false);
+    setBusy(true);
+    const r = await submitAction({ kind: "undoLast", medicineId });
+    toast(r.sent ? (r.message ?? t(lang, "edit.undone")) : t(lang, "result.queued"));
+    if (r.sent) router.refresh();
+    setBusy(false);
   }
-
   return (
-    <div className="space-y-2">
-      <button
-        onClick={undo}
-        disabled={loading}
-        className="w-full rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-      >
-        {loading ? t(lang, "edit.undoing") : t(lang, "edit.undoLastTake")}
-      </button>
-      {msg && <p className="text-sm text-slate-600">{msg}</p>}
-    </div>
+    <button onClick={undo} disabled={busy} className="pill pill-soft">
+      {t(lang, "edit.undo")}
+    </button>
   );
 }

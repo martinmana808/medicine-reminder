@@ -12,6 +12,7 @@
     "gen:icons": "node scripts/gen-icons.mjs"
   },
   "dependencies": {
+    "better-auth": "^1.7.29",
     "luxon": "^3.7.2",
     "next": "16.2.6",
     "pg": "^8.21.0",
@@ -33,5 +34,8 @@
     "tailwindcss": "^4",
     "typescript": "^5",
     "vitest": "^4.1.7"
+  },
+  "engines": {
+    "node": "24.x"
   }
 }

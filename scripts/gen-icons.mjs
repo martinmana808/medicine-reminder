@@ -1,5 +1,5 @@
 // Generates app icons as PNGs with no external dependencies.
-// A teal square with a white medical cross. Replace any time with real artwork.
+// A mint square with an ink medical cross (app standards: two colours). Replace any time with real artwork.
 import { deflateSync } from "node:zlib";
 import { writeFileSync } from "node:fs";
 
@@ -30,8 +30,8 @@ function chunk(type, data) {
 }
 
 function png(size) {
-  const bg = [13, 148, 136, 255]; // teal-600
-  const fg = [255, 255, 255, 255];
+  const bg = [0xd9, 0xfe, 0xd2, 255]; // --bg (mint)
+  const fg = [0x1d, 0x26, 0x23, 255]; // --ink
   const armW = Math.round(size * 0.18);
   const armL = Math.round(size * 0.56);
   const c0 = (size - armW) / 2;

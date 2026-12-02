@@ -1,8 +1,12 @@
-import { query } from "./db";
+import type { PoolClient } from "pg";
+import { query, tx } from "./db";
 import {
-  firstDueAt,
+  catchUpSlot,
+  firstSlot,
   isCourseFinished,
-  recomputeNextDue,
+  nextDue,
+  takeTarget,
+  type DoseLike,
   type ScheduleSpec,
 } from "./schedule";
 import type {
@@ -11,12 +15,17 @@ import type {
   DoseWithMedicine,
   Medicine,
   PushSubscriptionRecord,
+  UserSettings,
 } from "./types";
+import { isLang, type Lang } from "./i18n";
 
 const DAY_MS = 86_400_000;
 
+type Q = Pick<PoolClient, "query">;
+
 type MedicineRow = {
   id: number;
+  user_id: string;
   name: string;
   type: "interval" | "daily";
   interval_hours: string | null;
@@ -32,17 +41,16 @@ type DoseRow = {
   id: number;
   medicine_id: number;
   scheduled_at: Date;
-  status: "due" | "taken" | "skipped";
+  status: "due" | "taken" | "missed";
   taken_at: Date | null;
-  created_at: Date;
-  source?: string;
-  prev_next_due_at?: Date | null;
+  time_entered: boolean;
   medicine_name?: string;
 };
 
 function toMedicine(r: MedicineRow): Medicine {
   return {
     id: r.id,
+    userId: r.user_id,
     name: r.name,
     type: r.type,
     intervalHours: r.interval_hours === null ? null : Number(r.interval_hours),
@@ -62,460 +70,567 @@ function toDose(r: DoseRow): Dose {
     scheduledAt: r.scheduled_at,
     status: r.status,
     takenAt: r.taken_at,
-    createdAt: r.created_at,
+    timeEntered: r.time_entered,
   };
 }
 
-function specOf(m: Medicine): ScheduleSpec {
-  return {
-    type: m.type,
-    intervalHours: m.intervalHours,
-    dailyTimes: m.dailyTimes,
-  };
+export function specOf(m: Pick<Medicine, "type" | "intervalHours" | "dailyTimes">): ScheduleSpec {
+  return { type: m.type, intervalHours: m.intervalHours, dailyTimes: m.dailyTimes };
 }
 
 // ---------- settings ----------
 
-export async function getTimezone(): Promise<string> {
-  try {
-    const rows = await query<{ timezone: string }>(
-      "select timezone from settings where id = 1",
-    );
-    return rows[0]?.timezone ?? "UTC";
-  } catch {
-    return "UTC";
-  }
-}
-
-export async function setTimezone(timezone: string): Promise<void> {
-  await query(
-    `insert into settings (id, timezone) values (1, $1)
-     on conflict (id) do update set timezone = excluded.timezone`,
-    [timezone],
+export async function getSettings(userId: string): Promise<UserSettings> {
+  const rows = await query<{ timezone: string; language: string; onboarded: boolean }>(
+    "select timezone, language, onboarded from user_settings where user_id = $1",
+    [userId],
   );
+  const r = rows[0];
+  return {
+    timezone: r?.timezone ?? "UTC",
+    language: isLang(r?.language) ? r.language : "en",
+    onboarded: r?.onboarded ?? false,
+  };
 }
 
-export async function getLanguage(): Promise<"en" | "es"> {
-  try {
-    const rows = await query<{ language: string }>(
-      "select language from settings where id = 1",
-    );
-    return rows[0]?.language === "es" ? "es" : "en";
-  } catch {
-    return "en";
-  }
-}
-
-export async function setLanguage(language: "en" | "es"): Promise<void> {
-  await query("update settings set language = $1 where id = 1", [language]);
+export async function updateSettings(
+  userId: string,
+  patch: Partial<{ timezone: string; language: Lang; onboarded: boolean }>,
+): Promise<void> {
+  await query(
+    `insert into user_settings (user_id, timezone, language, onboarded)
+     values ($1, coalesce($2, 'UTC'), coalesce($3, 'en'), coalesce($4, false))
+     on conflict (user_id) do update set
+       timezone = coalesce($2, user_settings.timezone),
+       language = coalesce($3, user_settings.language),
+       onboarded = coalesce($4, user_settings.onboarded),
+       updated_at = now()`,
+    [userId, patch.timezone ?? null, patch.language ?? null, patch.onboarded ?? null],
+  );
 }
 
 // ---------- medicines ----------
 
-export async function listMedicines(
-  opts: { activeOnly?: boolean } = {},
-): Promise<Medicine[]> {
-  const where = opts.activeOnly ? "where active = true" : "";
+export async function listMedicines(userId: string): Promise<Medicine[]> {
   const rows = await query<MedicineRow>(
-    `select * from medicines ${where} order by active desc, next_due_at asc nulls last, name asc`,
+    `select * from medicines where user_id = $1
+     order by active desc, next_due_at asc nulls last, name asc`,
+    [userId],
   );
   return rows.map(toMedicine);
 }
 
-export async function getMedicine(id: number): Promise<Medicine | null> {
-  const rows = await query<MedicineRow>("select * from medicines where id = $1", [
-    id,
-  ]);
+export async function getMedicine(userId: string, id: number): Promise<Medicine | null> {
+  const rows = await query<MedicineRow>(
+    "select * from medicines where id = $1 and user_id = $2",
+    [id, userId],
+  );
   return rows[0] ? toMedicine(rows[0]) : null;
 }
 
+function endOf(input: CreateMedicineInput): Date | null {
+  return input.durationDays === null
+    ? null
+    : new Date(input.startAt.getTime() + input.durationDays * DAY_MS);
+}
+
 export async function createMedicine(
+  userId: string,
   input: CreateMedicineInput,
+  now = new Date(),
 ): Promise<Medicine> {
-  const tz = await getTimezone();
-  const spec: ScheduleSpec = {
-    type: input.type,
-    intervalHours: input.intervalHours,
-    dailyTimes: input.dailyTimes,
-  };
-  const nextDue = firstDueAt(spec, input.startAt, tz, new Date());
-  const endAt =
-    input.durationDays === null
-      ? null
-      : new Date(input.startAt.getTime() + input.durationDays * DAY_MS);
-  const active = !isCourseFinished(nextDue, endAt);
+  const { timezone } = await getSettings(userId);
+  const next = firstSlot(specOf(input), input.startAt, now, timezone);
+  const endAt = endOf(input);
+  const finished = isCourseFinished(next, endAt);
   const rows = await query<MedicineRow>(
     `insert into medicines
-       (name, type, interval_hours, daily_times, start_at, end_at, next_due_at, active)
-     values ($1, $2, $3, $4, $5, $6, $7, $8)
+       (user_id, name, type, interval_hours, daily_times, start_at, end_at, next_due_at, active)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
      returning *`,
     [
+      userId,
       input.name,
       input.type,
       input.intervalHours,
       input.dailyTimes,
       input.startAt,
       endAt,
-      active ? nextDue : null,
-      active,
+      finished ? null : next,
+      !finished,
     ],
   );
   return toMedicine(rows[0]);
 }
 
 export async function updateMedicine(
+  userId: string,
   id: number,
   input: CreateMedicineInput,
+  now = new Date(),
 ): Promise<Medicine | null> {
-  const tz = await getTimezone();
-  const spec: ScheduleSpec = {
-    type: input.type,
-    intervalHours: input.intervalHours,
-    dailyTimes: input.dailyTimes,
-  };
-  const nextDue = firstDueAt(spec, input.startAt, tz, new Date());
-  const endAt =
-    input.durationDays === null
-      ? null
-      : new Date(input.startAt.getTime() + input.durationDays * DAY_MS);
-  const active = !isCourseFinished(nextDue, endAt);
-  const rows = await query<MedicineRow>(
-    `update medicines set
-       name = $2, type = $3, interval_hours = $4, daily_times = $5,
-       start_at = $6, end_at = $7, next_due_at = $8, active = $9
-     where id = $1
-     returning *`,
-    [
-      id,
-      input.name,
-      input.type,
-      input.intervalHours,
-      input.dailyTimes,
-      input.startAt,
-      endAt,
-      active ? nextDue : null,
-      active,
-    ],
-  );
-  return rows[0] ? toMedicine(rows[0]) : null;
+  const { timezone } = await getSettings(userId);
+  return tx(async (c) => {
+    const lock = await c.query<MedicineRow>(
+      "select * from medicines where id = $1 and user_id = $2 for update",
+      [id, userId],
+    );
+    if (!lock.rows[0]) return null;
+    const spec = specOf(input);
+    const latest = await latestDose(c, id);
+    let next = firstSlot(spec, input.startAt, now, timezone);
+    if (latest && next.getTime() <= latest.scheduledAt.getTime()) {
+      next = nextDue(spec, input.startAt, latest, now, timezone);
+    }
+    const endAt = endOf(input);
+    const finished = isCourseFinished(next, endAt);
+    const rows = await c.query<MedicineRow>(
+      `update medicines set
+         name = $3, type = $4, interval_hours = $5, daily_times = $6,
+         start_at = $7, end_at = $8, next_due_at = $9, active = $10
+       where id = $1 and user_id = $2
+       returning *`,
+      [
+        id,
+        userId,
+        input.name,
+        input.type,
+        input.intervalHours,
+        input.dailyTimes,
+        input.startAt,
+        endAt,
+        finished ? null : next,
+        !finished,
+      ],
+    );
+    return toMedicine(rows.rows[0]);
+  });
 }
 
-export async function deleteMedicine(id: number): Promise<void> {
-  await query("delete from medicines where id = $1", [id]);
+export async function deleteMedicine(userId: string, id: number): Promise<boolean> {
+  const rows = await query("delete from medicines where id = $1 and user_id = $2 returning id", [
+    id,
+    userId,
+  ]);
+  return rows.length > 0;
 }
 
-// ---------- dose lifecycle ----------
+// ---------- dose engine (DB side) ----------
 
-export async function getDueMedicines(now: Date): Promise<Medicine[]> {
-  const rows = await query<MedicineRow>(
-    "select * from medicines where active = true and next_due_at is not null and next_due_at <= $1",
-    [now],
+async function latestDose(c: Q, medicineId: number): Promise<DoseLike & { id: number } | null> {
+  const r = await c.query<DoseRow>(
+    "select * from doses where medicine_id = $1 order by scheduled_at desc limit 1",
+    [medicineId],
   );
-  return rows.map(toMedicine);
+  const row = r.rows[0];
+  return row ? { ...toDose(row) } : null;
 }
 
 /**
- * THE single place next_due_at is set. Derives it deterministically from the
- * schedule + what has actually been logged (last intake time, last materialized
- * slot). Every mutation calls this instead of nudging next_due_at directly.
+ * THE single place next_due_at is set: derived from the most recent dose slot
+ * via the pure `nextDue`. Every mutation calls this afterwards.
  */
-export async function recomputeMedicineNextDue(
-  medicineId: number,
-  now: Date,
-): Promise<void> {
-  const med = await getMedicine(medicineId);
-  if (!med) return;
-  const tz = await getTimezone();
-  const takenRows = await query<{ t: Date | null }>(
-    "select max(taken_at) as t from doses where medicine_id = $1 and status = 'taken'",
-    [medicineId],
-  );
-  const slotRows = await query<{ s: Date | null }>(
-    "select max(scheduled_at) as s from doses where medicine_id = $1",
-    [medicineId],
-  );
-  const next = recomputeNextDue(
-    specOf(med),
-    med.startAt,
-    {
-      lastTakenAt: takenRows[0]?.t ?? null,
-      lastSlotAt: slotRows[0]?.s ?? null,
-    },
-    now,
-    tz,
-  );
+async function recompute(c: Q, med: Medicine, tz: string, now: Date): Promise<void> {
+  const latest = await latestDose(c, med.id);
+  const next = nextDue(specOf(med), med.startAt, latest, now, tz);
   const finished = isCourseFinished(next, med.endAt);
-  await query(
-    "update medicines set next_due_at = $2, active = $3 where id = $1",
-    [medicineId, finished ? null : next, !finished],
+  await c.query("update medicines set next_due_at = $2, active = $3 where id = $1", [
+    med.id,
+    finished ? null : next,
+    !finished,
+  ]);
+}
+
+/** Close every still-due dose before `before` as missed. */
+async function closeMissed(c: Q, medicineId: number, before: Date): Promise<void> {
+  await c.query(
+    `update doses set status = 'missed', remind_at = null
+     where medicine_id = $1 and status = 'due' and scheduled_at < $2`,
+    [medicineId, before],
   );
+}
+
+async function lockMedicine(c: Q, userId: string, id: number): Promise<Medicine | null> {
+  const r = await c.query<MedicineRow>(
+    "select * from medicines where id = $1 and user_id = $2 for update",
+    [id, userId],
+  );
+  return r.rows[0] ? toMedicine(r.rows[0]) : null;
+}
+
+export type TakeResult =
+  | { kind: "taken"; scheduledAt: Date; takenAt: Date }
+  | { kind: "already"; scheduledAt: Date; takenAt: Date | null }
+  | { kind: "not_found" };
+
+/**
+ * "Taken" for a medicine at time `at`. Counts for the dose whose time is closest
+ * to `at` (the latest slot, or the upcoming one taken early). If that dose is
+ * already taken, nothing changes. `timeEntered` = the person typed the time.
+ */
+export async function takeMedicine(
+  userId: string,
+  medicineId: number,
+  at: Date,
+  timeEntered: boolean,
+  now = new Date(),
+): Promise<TakeResult> {
+  const { timezone } = await getSettings(userId);
+  return tx(async (c) => {
+    const med = await lockMedicine(c, userId, medicineId);
+    if (!med) return { kind: "not_found" } as const;
+    const prev = await latestDose(c, med.id);
+    const target = takeTarget(prev, med.nextDueAt, at);
+    if (!target) return { kind: "not_found" } as const;
+
+    let slot: Date;
+    if (target === "prev") {
+      slot = prev!.scheduledAt;
+      if (prev!.status === "taken") {
+        return { kind: "already", scheduledAt: slot, takenAt: prev!.takenAt } as const;
+      }
+      await c.query(
+        `update doses set status = 'taken', taken_at = $2, time_entered = $3, remind_at = null
+         where id = $1`,
+        [prev!.id, at, timeEntered],
+      );
+    } else {
+      slot = med.nextDueAt!;
+      await c.query(
+        `insert into doses (medicine_id, scheduled_at, status, taken_at, time_entered)
+         values ($1, $2, 'taken', $3, $4)
+         on conflict (medicine_id, scheduled_at) do update set
+           status = 'taken', taken_at = excluded.taken_at,
+           time_entered = excluded.time_entered, remind_at = null`,
+        [med.id, slot, at, timeEntered],
+      );
+    }
+    await closeMissed(c, med.id, slot);
+    await recompute(c, med, timezone, now);
+    return { kind: "taken", scheduledAt: slot, takenAt: at } as const;
+  });
+}
+
+async function lockDose(
+  c: Q,
+  userId: string,
+  doseId: number,
+): Promise<{ dose: Dose; med: Medicine } | null> {
+  const r = await c.query<MedicineRow & { dose_id: number }>(
+    `select m.*, d.id as dose_id from doses d join medicines m on m.id = d.medicine_id
+     where d.id = $1 and m.user_id = $2 for update of m`,
+    [doseId, userId],
+  );
+  if (!r.rows[0]) return null;
+  const med = toMedicine(r.rows[0]);
+  const d = await c.query<DoseRow>("select * from doses where id = $1", [doseId]);
+  return { dose: toDose(d.rows[0]), med };
 }
 
 /**
- * Fire the currently-due dose: create the due row (idempotent on the unique
- * scheduled_at) and recompute next_due_at. Returns the created dose only when it
- * was newly inserted, so the caller knows whether to push a notification.
+ * History correction: mark a specific dose taken. With a time → that time,
+ * entered by hand. Without → time unknown, counted as on plan. Only the most
+ * recent dose can move the plan (that falls out of `recompute`).
  */
-export async function fireDose(
-  med: Medicine,
-  now: Date,
-): Promise<{ created: boolean; dose: Dose | null }> {
-  if (!med.nextDueAt) return { created: false, dose: null };
-  const inserted = await query<DoseRow>(
-    `insert into doses (medicine_id, scheduled_at, status)
-     values ($1, $2, 'due')
-     on conflict (medicine_id, scheduled_at) do nothing
-     returning *`,
-    [med.id, med.nextDueAt],
-  );
-  await recomputeMedicineNextDue(med.id, now);
-  return {
-    created: inserted.length > 0,
-    dose: inserted[0] ? toDose(inserted[0]) : null,
-  };
-}
-
-export async function markTaken(
+export async function markDoseTaken(
+  userId: string,
   doseId: number,
-  takenAt: Date,
+  at: Date | null,
+  now = new Date(),
 ): Promise<boolean> {
-  const existing = await query<DoseRow>(
-    "select * from doses where id = $1",
-    [doseId],
-  );
-  if (existing.length === 0 || existing[0].status === "taken") return false;
-  await query(
-    "update doses set status = 'taken', taken_at = $2 where id = $1",
-    [doseId, takenAt],
-  );
-  await recomputeMedicineNextDue(existing[0].medicine_id, new Date());
-  return true;
+  const { timezone } = await getSettings(userId);
+  return tx(async (c) => {
+    const found = await lockDose(c, userId, doseId);
+    if (!found) return false;
+    await c.query(
+      `update doses set status = 'taken', taken_at = $2, time_entered = $3, remind_at = null
+       where id = $1`,
+      [doseId, at ?? found.dose.scheduledAt, at !== null],
+    );
+    await recompute(c, found.med, timezone, now);
+    return true;
+  });
 }
 
+/** History correction: this dose was not taken. */
+export async function unmarkDose(userId: string, doseId: number, now = new Date()): Promise<boolean> {
+  const { timezone } = await getSettings(userId);
+  return tx(async (c) => {
+    const found = await lockDose(c, userId, doseId);
+    if (!found) return false;
+    await unmarkLocked(c, found.dose, now);
+    await recompute(c, found.med, timezone, now);
+    return true;
+  });
+}
+
+async function unmarkLocked(c: Q, dose: Dose, now: Date): Promise<void> {
+  if (dose.scheduledAt.getTime() > now.getTime()) {
+    // Taken early, slot not reached yet: just remove it.
+    await c.query("delete from doses where id = $1", [dose.id]);
+    return;
+  }
+  const later = await c.query(
+    "select 1 from doses where medicine_id = $1 and scheduled_at > $2 limit 1",
+    [dose.medicineId, dose.scheduledAt],
+  );
+  await c.query(
+    `update doses set status = $2, taken_at = null, time_entered = false where id = $1`,
+    [dose.id, later.rows.length ? "missed" : "due"],
+  );
+}
+
+export async function deleteDose(userId: string, doseId: number, now = new Date()): Promise<boolean> {
+  const { timezone } = await getSettings(userId);
+  return tx(async (c) => {
+    const found = await lockDose(c, userId, doseId);
+    if (!found) return false;
+    await c.query("delete from doses where id = $1", [doseId]);
+    await recompute(c, found.med, timezone, now);
+    return true;
+  });
+}
+
+/** "I tapped Taken by accident": revert the most recent take of a medicine. */
+export async function undoLastTake(
+  userId: string,
+  medicineId: number,
+  now = new Date(),
+): Promise<boolean> {
+  const { timezone } = await getSettings(userId);
+  return tx(async (c) => {
+    const med = await lockMedicine(c, userId, medicineId);
+    if (!med) return false;
+    const r = await c.query<DoseRow>(
+      `select * from doses where medicine_id = $1 and status = 'taken'
+       order by scheduled_at desc limit 1`,
+      [medicineId],
+    );
+    if (!r.rows[0]) return false;
+    await unmarkLocked(c, toDose(r.rows[0]), now);
+    await recompute(c, med, timezone, now);
+    return true;
+  });
+}
+
+/** Snooze: re-send this dose's reminder in `minutes`. Doesn't move the plan. */
 export async function snoozeDose(
+  userId: string,
   doseId: number,
   minutes: number,
-  now: Date,
+  now = new Date(),
 ): Promise<boolean> {
-  const doseRows = await query<DoseRow>(
-    "select * from doses where id = $1",
-    [doseId],
+  const rows = await query(
+    `update doses d set remind_at = $3
+     from medicines m
+     where d.id = $1 and m.id = d.medicine_id and m.user_id = $2 and d.status = 'due'
+     returning d.id`,
+    [doseId, userId, new Date(now.getTime() + minutes * 60_000)],
   );
-  if (doseRows.length === 0) return false;
-  const medicineId = doseRows[0].medicine_id;
-  const snoozeUntil = new Date(now.getTime() + minutes * 60_000);
-  await query(
-    "update medicines set next_due_at = $2, active = true where id = $1",
-    [medicineId, snoozeUntil],
-  );
-  return true;
+  return rows.length > 0;
 }
 
-/**
- * Log that a medicine was taken at a chosen time. Resolves the outstanding due
- * dose if one exists, otherwise records the take against the upcoming scheduled
- * slot (taking the next dose early). next_due_at is then recomputed from scratch.
- */
-export async function takeMedicineAt(
-  medicineId: number,
-  takenAt: Date,
-): Promise<boolean> {
-  const med = await getMedicine(medicineId);
-  if (!med) return false;
+// ---------- reading for screens ----------
 
-  const pending = await query<DoseRow>(
-    "select * from doses where medicine_id = $1 and status = 'due' order by scheduled_at desc limit 1",
-    [medicineId],
-  );
-
-  if (pending.length > 0) {
-    await query(
-      "update doses set status = 'taken', taken_at = $2 where id = $1",
-      [pending[0].id, takenAt],
-    );
-  } else {
-    // Record against the upcoming scheduled slot so it counts as that dose.
-    const slot = med.nextDueAt ?? takenAt;
-    await query(
-      `insert into doses (medicine_id, scheduled_at, status, taken_at, source)
-       values ($1, $2, 'taken', $3, 'scheduled')
-       on conflict (medicine_id, scheduled_at)
-       do update set status = 'taken', taken_at = excluded.taken_at`,
-      [medicineId, slot, takenAt],
-    );
-  }
-
-  await recomputeMedicineNextDue(medicineId, new Date());
-  return true;
-}
-
-/**
- * Undo a taken dose. If it was an upcoming dose taken early (its slot is still in
- * the future), remove the record entirely; otherwise revert it to pending so it
- * shows as due again. next_due_at is recomputed either way.
- */
-export async function undoDose(doseId: number): Promise<boolean> {
-  const doseRows = await query<DoseRow>("select * from doses where id = $1", [
-    doseId,
-  ]);
-  if (doseRows.length === 0) return false;
-  const row = doseRows[0];
-  const now = new Date();
-
-  if (new Date(row.scheduled_at).getTime() > now.getTime()) {
-    await query("delete from doses where id = $1", [doseId]);
-  } else {
-    await query(
-      "update doses set status = 'due', taken_at = null where id = $1",
-      [doseId],
-    );
-  }
-
-  await recomputeMedicineNextDue(row.medicine_id, now);
-  return true;
-}
-
-/**
- * Undo the most recently taken dose for a medicine — the quick "I tapped Taken by
- * accident" fix. Reuses undoDose, so the next dose re-derives from the prior take.
- */
-export async function undoLastTake(medicineId: number): Promise<boolean> {
+export async function latestDosePerMedicine(userId: string): Promise<Map<number, Dose>> {
   const rows = await query<DoseRow>(
-    `select id from doses
-     where medicine_id = $1 and status = 'taken'
-     order by taken_at desc nulls last, id desc
-     limit 1`,
-    [medicineId],
+    `select distinct on (d.medicine_id) d.*
+     from doses d join medicines m on m.id = d.medicine_id
+     where m.user_id = $1
+     order by d.medicine_id, d.scheduled_at desc`,
+    [userId],
   );
-  if (rows.length === 0) return false;
-  return undoDose(rows[0].id);
+  return new Map(rows.map((r) => [r.medicine_id, toDose(r)]));
 }
 
-/** Delete a dose entirely (history cleanup), then recompute the schedule. */
-export async function deleteDose(doseId: number): Promise<boolean> {
+/** Last taken dose per medicine (for "last taken 09:05"). */
+export async function lastTakenPerMedicine(userId: string): Promise<Map<number, Dose>> {
   const rows = await query<DoseRow>(
-    "delete from doses where id = $1 returning medicine_id",
-    [doseId],
+    `select distinct on (d.medicine_id) d.*
+     from doses d join medicines m on m.id = d.medicine_id
+     where m.user_id = $1 and d.status = 'taken'
+     order by d.medicine_id, d.scheduled_at desc`,
+    [userId],
   );
-  if (rows.length === 0) return false;
-  await recomputeMedicineNextDue(rows[0].medicine_id, new Date());
-  return true;
+  return new Map(rows.map((r) => [r.medicine_id, toDose(r)]));
 }
 
-/** Edit the recorded "taken at" time of a dose, then recompute the schedule. */
-export async function updateDoseTakenAt(
-  doseId: number,
-  takenAt: Date,
-): Promise<boolean> {
+/** Doses closed as missed since `since`, newest first. */
+export async function recentMissed(userId: string, since: Date): Promise<Dose[]> {
   const rows = await query<DoseRow>(
-    "update doses set taken_at = $2 where id = $1 returning medicine_id",
-    [doseId, takenAt],
+    `select d.* from doses d join medicines m on m.id = d.medicine_id
+     where m.user_id = $1 and m.active and d.status = 'missed' and d.scheduled_at >= $2
+     order by d.scheduled_at desc`,
+    [userId, since],
   );
-  if (rows.length === 0) return false;
-  await recomputeMedicineNextDue(rows[0].medicine_id, new Date());
-  return true;
+  return rows.map(toDose);
 }
 
-// ---------- doses (history / status) ----------
-
-export async function listRecentDoses(
-  limit = 50,
-): Promise<DoseWithMedicine[]> {
+export async function listHistory(userId: string, limit = 200): Promise<DoseWithMedicine[]> {
   const rows = await query<DoseRow>(
     `select d.*, m.name as medicine_name
      from doses d join medicines m on m.id = d.medicine_id
+     where m.user_id = $1
      order by d.scheduled_at desc
-     limit $1`,
-    [limit],
-  );
-  return rows.map((r) => ({
-    ...toDose(r),
-    medicineName: r.medicine_name ?? "",
-  }));
-}
-
-/** Latest dose per medicine, used to show "last taken" on the home screen. */
-export async function latestDosePerMedicine(): Promise<Map<number, Dose>> {
-  const rows = await query<DoseRow>(
-    `select distinct on (medicine_id) *
-     from doses
-     order by medicine_id, scheduled_at desc`,
-  );
-  const map = new Map<number, Dose>();
-  for (const r of rows) map.set(r.medicine_id, toDose(r));
-  return map;
-}
-
-/** All outstanding (un-taken) due doses, oldest first, with medicine name. */
-export async function getOutstandingDueDoses(): Promise<DoseWithMedicine[]> {
-  const rows = await query<DoseRow>(
-    `select d.*, m.name as medicine_name
-     from doses d join medicines m on m.id = d.medicine_id
-     where d.status = 'due' and m.active = true and d.scheduled_at <= now()
-     order by d.medicine_id, d.scheduled_at asc`,
+     limit $2`,
+    [userId, limit],
   );
   return rows.map((r) => ({ ...toDose(r), medicineName: r.medicine_name ?? "" }));
 }
 
-// ---------- debug / demo seeding ----------
+// ---------- reminder sweep (all users) ----------
 
-const DEMO_PREFIX = "[DEMO]";
-
-export async function clearDemoData(): Promise<void> {
-  await query("delete from medicines where name like $1", [`${DEMO_PREFIX}%`]);
+export interface DueReminder {
+  userId: string;
+  language: Lang;
+  medicineId: number;
+  medicineName: string;
+  doseId: number;
+  scheduledAt: Date;
 }
 
-/** Seed one "yellow" medicine (1 overdue dose) and one "red" (2 overdue doses). */
-export async function createDemoData(now: Date): Promise<void> {
-  await clearDemoData();
-  const HOUR = 3_600_000;
+/**
+ * One pass of the reminder clock over every user's medicines. Creates the due
+ * dose for each medicine whose next dose has arrived (catching up to the latest
+ * slot if the clock was down), closes older unmarked doses as missed, and
+ * returns what to notify. Also returns snoozed doses whose time has come.
+ */
+export async function sweep(now = new Date()): Promise<DueReminder[]> {
+  const due = await query<MedicineRow & { timezone: string | null; language: string | null }>(
+    `select m.*, s.timezone, s.language
+     from medicines m left join user_settings s on s.user_id = m.user_id
+     where m.active and m.next_due_at is not null and m.next_due_at <= $1`,
+    [now],
+  );
+  const out: DueReminder[] = [];
 
-  // Yellow: a single overdue dose.
-  const yellow = await query<MedicineRow>(
-    `insert into medicines (name, type, interval_hours, start_at, end_at, next_due_at, active)
-     values ($1, 'interval', 12, $2, null, $3, true) returning *`,
-    [
-      `${DEMO_PREFIX} Yellow (1 due)`,
-      new Date(now.getTime() - HOUR),
-      new Date(now.getTime() + 11 * HOUR),
-    ],
-  );
-  await query(
-    "insert into doses (medicine_id, scheduled_at, status, source) values ($1, $2, 'due', 'scheduled')",
-    [yellow[0].id, new Date(now.getTime() - HOUR)],
-  );
+  for (const row of due) {
+    const tz = row.timezone ?? "UTC";
+    const language = isLang(row.language) ? row.language : "en";
+    const fired = await tx(async (c) => {
+      const lock = await c.query<MedicineRow>(
+        "select * from medicines where id = $1 for update",
+        [row.id],
+      );
+      const med = lock.rows[0] ? toMedicine(lock.rows[0]) : null;
+      if (!med || !med.active || !med.nextDueAt || med.nextDueAt > now) return null;
 
-  // Red: two overdue doses (oldest renders red, newer yellow).
-  const red = await query<MedicineRow>(
-    `insert into medicines (name, type, interval_hours, start_at, end_at, next_due_at, active)
-     values ($1, 'interval', 12, $2, null, $3, true) returning *`,
-    [
-      `${DEMO_PREFIX} Red (2 due)`,
-      new Date(now.getTime() - 13 * HOUR),
-      new Date(now.getTime() + 11 * HOUR),
-    ],
+      const slot = catchUpSlot(specOf(med), med.nextDueAt, now, tz);
+      if (med.endAt && slot.getTime() > med.endAt.getTime()) {
+        await c.query("update medicines set active = false, next_due_at = null where id = $1", [
+          med.id,
+        ]);
+        return null;
+      }
+      const ins = await c.query<DoseRow>(
+        `insert into doses (medicine_id, scheduled_at, status) values ($1, $2, 'due')
+         on conflict (medicine_id, scheduled_at) do nothing
+         returning *`,
+        [med.id, slot],
+      );
+      await closeMissed(c, med.id, slot);
+      await recompute(c, med, tz, now);
+      const d = ins.rows[0];
+      return d ? { doseId: d.id, scheduledAt: d.scheduled_at, name: med.name, userId: med.userId } : null;
+    });
+    if (fired) {
+      out.push({
+        userId: fired.userId,
+        language,
+        medicineId: row.id,
+        medicineName: fired.name,
+        doseId: fired.doseId,
+        scheduledAt: fired.scheduledAt,
+      });
+    }
+  }
+
+  // Snoozed reminders whose time has come.
+  const snoozed = await query<DoseRow & { user_id: string; language: string | null }>(
+    `update doses d set remind_at = null
+     from medicines m left join user_settings s on s.user_id = m.user_id
+     where m.id = d.medicine_id and d.remind_at is not null and d.remind_at <= $1
+       and d.status = 'due'
+     returning d.*, m.user_id, m.name as medicine_name, s.language`,
+    [now],
   );
+  for (const r of snoozed) {
+    out.push({
+      userId: r.user_id,
+      language: isLang(r.language) ? r.language : "en",
+      medicineId: r.medicine_id,
+      medicineName: r.medicine_name ?? "",
+      doseId: r.id,
+      scheduledAt: r.scheduled_at,
+    });
+  }
+  return out;
+}
+
+// ---------- heartbeat ----------
+
+export async function beat(name: "qstash" | "vercel" | "alert", at = new Date()): Promise<void> {
   await query(
-    `insert into doses (medicine_id, scheduled_at, status, source) values
-       ($1, $2, 'due', 'scheduled'),
-       ($1, $3, 'due', 'scheduled')`,
-    [
-      red[0].id,
-      new Date(now.getTime() - 13 * HOUR),
-      new Date(now.getTime() - HOUR),
-    ],
+    `insert into heartbeat (name, at) values ($1, $2)
+     on conflict (name) do update set at = excluded.at`,
+    [name, at],
   );
+}
+
+export async function lastBeat(name: string): Promise<Date | null> {
+  const rows = await query<{ at: Date }>("select at from heartbeat where name = $1", [name]);
+  return rows[0]?.at ?? null;
+}
+
+export async function userIdByEmail(email: string): Promise<string | null> {
+  const rows = await query<{ id: string }>(
+    `select id from "user" where lower(email) = lower($1)`,
+    [email],
+  );
+  return rows[0]?.id ?? null;
+}
+
+// ---------- offline action idempotency ----------
+
+/** True the first time an action id is seen; false for a replay. */
+export async function claimAction(id: string, userId: string): Promise<boolean> {
+  const rows = await query(
+    `insert into client_actions (id, user_id) values ($1, $2)
+     on conflict (id) do nothing returning id`,
+    [id, userId],
+  );
+  return rows.length > 0;
+}
+
+export async function releaseAction(id: string): Promise<void> {
+  await query("delete from client_actions where id = $1", [id]);
 }
 
 // ---------- push subscriptions ----------
 
 export async function saveSubscription(
+  userId: string,
   sub: PushSubscriptionRecord,
 ): Promise<void> {
   await query(
-    `insert into push_subscriptions (endpoint, p256dh, auth)
-     values ($1, $2, $3)
-     on conflict (endpoint) do update set p256dh = excluded.p256dh, auth = excluded.auth`,
-    [sub.endpoint, sub.p256dh, sub.auth],
+    `insert into push_subscriptions (endpoint, user_id, p256dh, auth)
+     values ($1, $2, $3, $4)
+     on conflict (endpoint) do update set
+       user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth`,
+    [sub.endpoint, userId, sub.p256dh, sub.auth],
+  );
+}
+
+export async function deleteSubscription(userId: string, endpoint: string): Promise<void> {
+  await query("delete from push_subscriptions where endpoint = $1 and user_id = $2", [
+    endpoint,
+    userId,
+  ]);
+}
+
+export async function subscriptionsFor(userId: string): Promise<PushSubscriptionRecord[]> {
+  return query<PushSubscriptionRecord>(
+    "select endpoint, p256dh, auth from push_subscriptions where user_id = $1",
+    [userId],
   );
 }

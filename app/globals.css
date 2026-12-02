@@ -1,15 +1,86 @@
 @import "tailwindcss";
 
+/* Martin's app standards: exactly two colours. Every grey is the ink at a
+   lower opacity. Change these two values to re-skin the whole app. */
+:root {
+  --ink: #1d2623;
+  --bg: #d9fed2;
+  /* Status colours, used small and only where they carry meaning. */
+  --alert: #c0281f;
+}
+
 @theme inline {
-  --font-sans: var(--font-geist-sans);
+  --color-ink: var(--ink);
+  --color-bg: var(--bg);
+  --color-alert: var(--alert);
+  --font-sans: var(--font-inter), Helvetica, Arial, sans-serif;
 }
 
 html {
   color-scheme: light;
+  background: var(--bg);
 }
 
 body {
-  font-family: var(--font-sans), -apple-system, BlinkMacSystemFont, "Segoe UI",
-    Helvetica, Arial, sans-serif;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: color-mix(in oklab, var(--ink) 60%, transparent);
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  border-radius: 9999px;
+  padding: 0.625rem 1.125rem;
+  font-weight: 600;
+  font-size: 0.9375rem;
+  line-height: 1.25rem;
+  transition: opacity 120ms;
+}
+.pill:disabled {
+  opacity: 0.35;
+}
+.pill-solid {
+  background: var(--ink);
+  color: var(--bg);
+}
+.pill-soft {
+  background: color-mix(in oklab, var(--ink) 6%, transparent);
+  color: var(--ink);
+}
+.pill-alert {
+  background: color-mix(in oklab, var(--ink) 6%, transparent);
+  color: var(--alert);
+}
+
+.field {
+  width: 100%;
+  border-radius: 9999px;
+  background: color-mix(in oklab, var(--ink) 6%, transparent);
+  padding: 0.75rem 1.125rem;
+  font-size: 1rem;
+  color: var(--ink);
+  outline: none;
+}
+.field::placeholder {
+  color: color-mix(in oklab, var(--ink) 35%, transparent);
+}
+.field:focus {
+  box-shadow: inset 0 0 0 2px var(--ink);
 }

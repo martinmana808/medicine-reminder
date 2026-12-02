@@ -1,12 +1,12 @@
 {
-  "name": "Medicine Reminder",
+  "name": "Meds",
   "short_name": "Meds",
-  "description": "Personal medicine reminders with push notifications",
+  "description": "Medicine reminders and log",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#f8fafc",
-  "theme_color": "#ffffff",
+  "background_color": "#d9fed2",
+  "theme_color": "#d9fed2",
   "icons": [
     { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
     { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },

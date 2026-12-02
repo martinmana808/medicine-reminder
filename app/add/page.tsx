@@ -1,23 +1,19 @@
 import Link from "next/link";
-import { MedicineForm } from "@/components/MedicineForm";
-import { getLanguage } from "@/lib/repo";
+import { requireUser } from "@/lib/session";
 import { t } from "@/lib/i18n";
+import { MedicineForm } from "@/components/MedicineForm";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Add medicine" };
 
 export default async function AddPage() {
-  const lang = await getLanguage();
+  const { language: lang } = await requireUser();
   return (
-    <div className="space-y-6">
-      <div className="flex items-center gap-3">
-        <Link href="/" className="text-slate-400 hover:text-slate-700">
-          ←
-        </Link>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-          {t(lang, "add.title")}
-        </h1>
-      </div>
+    <div className="space-y-8">
+      <Link href="/" className="inline-block font-semibold text-ink/60">
+        {t(lang, "common.back")}
+      </Link>
+      <h1 className="text-5xl font-black leading-[1.05] tracking-tighter">{t(lang, "add.title")}</h1>
       <MedicineForm lang={lang} />
     </div>
   );

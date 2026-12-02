@@ -2,49 +2,52 @@ import { DateTime } from "luxon";
 import type { Medicine } from "./types";
 import { t, localeOf, type Lang } from "./i18n";
 
-export function fmtDateTime(
-  d: Date | string | null,
-  tz: string,
-  lang: Lang = "en",
-): string {
-  if (!d) return "—";
-  return DateTime.fromJSDate(new Date(d))
-    .setZone(tz)
-    .setLocale(localeOf(lang))
-    .toFormat("ccc d LLL, h:mm a");
+function dt(d: Date | string, tz: string, lang: Lang): DateTime {
+  return DateTime.fromJSDate(new Date(d)).setZone(tz).setLocale(localeOf(lang));
 }
 
-/** Compact clock label: "8:00 PM" if today, else "Sat 8:00 PM". */
-export function fmtClock(
-  d: Date | string,
-  tz: string,
-  now: Date,
-  lang: Lang = "en",
-): string {
-  const dt = DateTime.fromJSDate(new Date(d))
-    .setZone(tz)
-    .setLocale(localeOf(lang));
-  const nowDt = DateTime.fromJSDate(now).setZone(tz);
-  return dt.toFormat(dt.hasSame(nowDt, "day") ? "h:mm a" : "ccc h:mm a");
+/** "17:00" — 24-hour clock, never decimals. */
+export function fmtTime(d: Date | string, tz: string, lang: Lang = "en"): string {
+  return dt(d, tz, lang).toFormat("HH:mm");
 }
 
-export function fmtRelative(
-  d: Date | string | null,
-  now: Date,
-  lang: Lang = "en",
-): string {
-  if (!d) return "";
-  const rel = DateTime.fromJSDate(new Date(d))
-    .setLocale(localeOf(lang))
-    .toRelative({ base: DateTime.fromJSDate(now) });
-  return rel ?? "";
+/** "17:00", "tomorrow 09:00", "yesterday 21:00" or "Mon 3 Jun 09:00". */
+export function fmtWhen(d: Date | string, tz: string, now: Date, lang: Lang = "en"): string {
+  const x = dt(d, tz, lang);
+  const today = DateTime.fromJSDate(now).setZone(tz);
+  const time = x.toFormat("HH:mm");
+  if (x.hasSame(today, "day")) return t(lang, "when.today", { time });
+  if (x.hasSame(today.plus({ days: 1 }), "day")) return t(lang, "when.tomorrow", { time });
+  if (x.hasSame(today.minus({ days: 1 }), "day")) return t(lang, "when.yesterday", { time });
+  return `${x.toFormat("ccc d LLL")} ${time}`;
 }
 
-export function scheduleSummary(m: Medicine, lang: Lang = "en"): string {
-  if (m.type === "interval") {
-    return t(lang, m.endAt ? "schedule.everyHours" : "schedule.ongoing", {
-      h: m.intervalHours ?? 0,
-    });
-  }
-  return t(lang, "schedule.dailyAt", { times: (m.dailyTimes ?? []).join(", ") });
+/** Day heading for History: "Today", "Yesterday" or "Monday 3 June". */
+export function fmtDay(d: Date | string, tz: string, now: Date, lang: Lang = "en"): string {
+  const x = dt(d, tz, lang);
+  const today = DateTime.fromJSDate(now).setZone(tz);
+  if (x.hasSame(today, "day")) return t(lang, "history.today");
+  if (x.hasSame(today.minus({ days: 1 }), "day")) return t(lang, "history.yesterday");
+  return x.toFormat("cccc d LLLL");
+}
+
+/** Local day key (yyyy-MM-dd) for grouping. */
+export function dayKey(d: Date | string, tz: string): string {
+  return DateTime.fromJSDate(new Date(d)).setZone(tz).toFormat("yyyy-MM-dd");
+}
+
+function fmtHours(h: number): string {
+  return Number.isInteger(h) ? String(h) : `${Math.floor(h)}:${String(Math.round((h % 1) * 60)).padStart(2, "0")}`;
+}
+
+/** "Every 8 h · until 9 Jun" / "At 08:00, 20:00 · ongoing". */
+export function scheduleSummary(m: Medicine, tz: string, lang: Lang = "en"): string {
+  const how =
+    m.type === "interval"
+      ? t(lang, "schedule.every", { h: fmtHours(m.intervalHours ?? 0) })
+      : t(lang, "schedule.at", { times: (m.dailyTimes ?? []).join(", ") });
+  const howLong = m.endAt
+    ? t(lang, "schedule.until", { date: dt(m.endAt, tz, lang).toFormat("d LLL") })
+    : t(lang, "schedule.ongoing");
+  return `${how} · ${howLong}`;
 }
