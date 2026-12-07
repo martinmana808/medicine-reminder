@@ -18,17 +18,37 @@ export async function runClock(clock: Clock, now = new Date()) {
   await beat(clock, now);
   const reminders = await sweep(now);
 
-  let sent = 0;
+  // One notification per person per dose time: "Your 9:00 medicines: Clopidep, Nidib".
+  const groups = new Map<string, typeof reminders>();
   for (const r of reminders) {
-    const { timezone } = await getSettings(r.userId);
-    const res = await sendToUser(r.userId, {
-      title: t(r.language, "push.title", { name: r.medicineName }),
-      body: t(r.language, "push.body", { time: fmtTime(r.scheduledAt, timezone, r.language) }),
+    const key = `${r.userId}|${r.scheduledAt.getTime()}`;
+    groups.set(key, [...(groups.get(key) ?? []), r]);
+  }
+
+  let sent = 0;
+  for (const group of groups.values()) {
+    const first = group[0];
+    const lang = first.language;
+    const { timezone } = await getSettings(first.userId);
+    const time = fmtTime(first.scheduledAt, timezone, lang);
+    const names = [...new Set(group.map((r) => r.medicineName))];
+    const many = group.length > 1;
+    let title = many ? t(lang, "push.groupTitle", { time }) : t(lang, "push.title", { name: first.medicineName });
+    if (group.some((r) => r.repeat)) title = t(lang, "push.repeatTitle", { title });
+    const res = await sendToUser(first.userId, {
+      title,
+      body: many ? names.join(", ") : t(lang, "push.body", { time }),
       url: "/",
-      doseId: r.doseId,
-      token: makeActionToken({ u: r.userId, m: r.medicineId, d: r.doseId }),
-      takenLabel: t(r.language, "push.taken"),
-      snoozeLabel: t(r.language, "push.snooze"),
+      tag: `slot-${first.scheduledAt.getTime()}`,
+      doseId: first.doseId,
+      token: makeActionToken({
+        u: first.userId,
+        m: first.medicineId,
+        d: first.doseId,
+        ds: group.map((r) => r.doseId),
+      }),
+      takenLabel: t(lang, many ? "push.tookAll" : "push.taken"),
+      snoozeLabel: t(lang, "push.snooze"),
     });
     sent += res.sent;
   }

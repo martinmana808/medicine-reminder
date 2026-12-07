@@ -23,6 +23,8 @@ export interface PushPayload {
   /** Present on dose reminders: lets the notification buttons act without a session. */
   token?: string;
   doseId?: number;
+  /** Same tag replaces the earlier notification (follow-ups don't pile up). */
+  tag?: string;
   takenLabel?: string;
   snoozeLabel?: string;
 }

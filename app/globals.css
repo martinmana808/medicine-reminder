@@ -19,6 +19,8 @@
 html {
   color-scheme: light;
   background: var(--bg);
+  /* Bigger everything: the main users are older people. All sizes are rem. */
+  font-size: 18px;
 }
 
 body {
@@ -51,6 +53,7 @@ body {
   font-weight: 600;
   font-size: 0.9375rem;
   line-height: 1.25rem;
+  min-height: 2.75rem;
   transition: opacity 120ms;
 }
 .pill:disabled {

@@ -112,6 +112,7 @@ export function RemindersControl({
   const [state, setState] = useState<State>("checking");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const [showSteps, setShowSteps] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -171,7 +172,24 @@ export function RemindersControl({
     setBusy(false);
   }
 
-  if (state === "install") return <IosInstallSteps lang={lang} />;
+  if (state === "install") {
+    // On Today the steps fold into one line, so they don't push the day down.
+    if (variant === "banner" && !showSteps) {
+      return (
+        <button
+          className="flex w-full items-center justify-between gap-3 rounded-3xl bg-ink/6 px-5 py-4 text-left"
+          onClick={() => setShowSteps(true)}
+        >
+          <span className="font-semibold">
+            <span className="mr-2 inline-block h-2.5 w-2.5 rounded-full bg-alert align-middle" aria-hidden />
+            {t(lang, "reminders.iosOff")}
+          </span>
+          <span className="shrink-0 font-semibold underline underline-offset-4">{t(lang, "reminders.iosHow")}</span>
+        </button>
+      );
+    }
+    return <IosInstallSteps lang={lang} />;
+  }
 
   if (variant === "banner") {
     if (state !== "off" && state !== "denied") return null;

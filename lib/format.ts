@@ -1,6 +1,7 @@
 import { DateTime } from "luxon";
-import type { Medicine } from "./types";
+import type { Medicine, Moment } from "./types";
 import { t, localeOf, type Lang } from "./i18n";
+import { momentName } from "./moments-shared";
 
 function dt(d: Date | string, tz: string, lang: Lang): DateTime {
   return DateTime.fromJSDate(new Date(d)).setZone(tz).setLocale(localeOf(lang));
@@ -40,14 +41,23 @@ function fmtHours(h: number): string {
   return Number.isInteger(h) ? String(h) : `${Math.floor(h)}:${String(Math.round((h % 1) * 60)).padStart(2, "0")}`;
 }
 
-/** "Every 8 h · until 9 Jun" / "At 08:00, 20:00 · ongoing". */
-export function scheduleSummary(m: Medicine, tz: string, lang: Lang = "en"): string {
+/** "Every 8 h · until 9 Jun" / "6:00 · With lunch · ongoing". */
+export function scheduleSummary(m: Medicine, tz: string, lang: Lang = "en", moments: Moment[] = []): string {
+  const named = moments.filter((x) => m.momentIds?.includes(x.id)).map(momentName);
   const how =
     m.type === "interval"
       ? t(lang, "schedule.every", { h: fmtHours(m.intervalHours ?? 0) })
-      : t(lang, "schedule.at", { times: (m.dailyTimes ?? []).join(", ") });
+      : named.length
+        ? named.join(" · ")
+        : t(lang, "schedule.at", { times: (m.dailyTimes ?? []).join(", ") });
   const howLong = m.endAt
     ? t(lang, "schedule.until", { date: dt(m.endAt, tz, lang).toFormat("d LLL") })
     : t(lang, "schedule.ongoing");
   return `${how} · ${howLong}`;
+}
+
+/** "Monday 7 December" / "Lunes 7 de diciembre". */
+export function fmtLongDay(d: Date, tz: string, lang: Lang): string {
+  const s = dt(d, tz, lang).toFormat(lang === "es" ? "cccc d 'de' LLLL" : "cccc d LLLL");
+  return s.charAt(0).toUpperCase() + s.slice(1);
 }

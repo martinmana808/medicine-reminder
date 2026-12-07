@@ -8,6 +8,18 @@ it?" and "when's the next one?". English and Spanish. Free to host and run.
 - **Design:** [`docs/superpowers/specs/2026-12-02-accounts-and-dose-rules-design.md`](docs/superpowers/specs/2026-12-02-accounts-and-dose-rules-design.md)
   (v1 single-user design: `2026-05-29-medicine-reminder-design.md`)
 
+## Moments of the day
+
+Each person has an ordered list of moments: clock times (`6:00`, with
+reminders) and labels with no time (`Con la comida`, `Antes de dormir`: a tick
+on Today, no reminder). Daily medicines are attached to moments; Today shows
+the day moment by moment, the current one outlined, with "Taken" per medicine
+and "I took them all". Moments are managed in Settings (move up/down, change a
+time — every medicine at that time moves — rename, delete if unused).
+
+One reminder per dose time lists every medicine due then; if nothing is
+marked, it repeats after 15 and 30 minutes, then stops.
+
 ## Dose rules
 
 - **Fixed times** (e.g. 08:00 and 20:00) never move.
@@ -19,6 +31,11 @@ it?" and "when's the next one?". English and Spanish. Free to host and run.
 - After a gap (clock down), one reminder for the latest slot, no backlog.
 
 All of this lives in `lib/schedule.ts` (pure, unit-tested) and `lib/repo.ts`.
+
+## Later (decided, not built)
+
+- **Caregiver alert:** a family member links with a short code and gets a
+  notification on their phone when a dose is missed (read-only access).
 
 ## Stack
 
@@ -61,7 +78,7 @@ createdb meds_dev && createdb meds_test
 npm run migrate                                                    # meds_dev
 DATABASE_URL=postgres://localhost:5432/meds_test npm run migrate   # test db
 npm run dev
-TEST_DATABASE_URL=postgres://localhost:5432/meds_test npm test    # 47 tests
+TEST_DATABASE_URL=postgres://localhost:5432/meds_test npm test    # 59 tests
 ```
 
 ## Deploy

@@ -11,6 +11,8 @@ export interface Medicine {
   type: ScheduleType;
   intervalHours: number | null;
   dailyTimes: string[] | null;
+  /** Daily medicines: the moments of the day it's taken at, e.g. 06:00 or "With lunch". */
+  momentIds: number[] | null;
   startAt: Date;
   endAt: Date | null;
   nextDueAt: Date | null;
@@ -48,7 +50,25 @@ export interface CreateMedicineInput {
   type: ScheduleType;
   intervalHours: number | null;
   dailyTimes: string[] | null;
+  /** Daily medicines: moment ids (their times become dailyTimes). */
+  momentIds?: number[] | null;
   startAt: Date;
   /** Course length in days; null = ongoing. */
   durationDays: number | null;
+}
+
+/** A moment of the day: a clock time (with reminders) or a label (no time). */
+export interface Moment {
+  id: number;
+  label: string | null;
+  time: string | null; // "HH:MM"
+  position: number;
+}
+
+/** A tick for a label moment: this medicine, this moment, this day. */
+export interface Check {
+  medicineId: number;
+  momentId: number;
+  day: string; // yyyy-MM-dd in the person's time zone
+  takenAt: Date;
 }

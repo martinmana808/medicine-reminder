@@ -1,6 +1,6 @@
 /* Meds service worker: reminders, notification buttons, offline queue, offline pages. */
 
-const CACHE = "meds-v2";
+const CACHE = "meds-v3";
 const DB = "meds";
 const STORE = "outbox";
 
@@ -93,7 +93,7 @@ self.addEventListener("push", (event) => {
     body: data.body || "",
     icon: "/icon-192.png",
     badge: "/icon-192.png",
-    tag: data.doseId ? "dose-" + data.doseId : "meds",
+    tag: data.tag || (data.doseId ? "dose-" + data.doseId : "meds"),
     renotify: true,
     requireInteraction: isDose,
     data: { token: data.token, url: data.url || "/" },

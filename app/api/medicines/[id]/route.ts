@@ -1,4 +1,4 @@
-import { deleteMedicine, updateMedicine } from "@/lib/repo";
+import { BadInput, deleteMedicine, updateMedicine } from "@/lib/repo";
 import { apiUserId } from "@/lib/session";
 import { medicineSchema, toCreateInput } from "@/lib/validation";
 
@@ -14,7 +14,13 @@ export async function PUT(req: Request, { params }: Ctx) {
   if (!parsed.success) {
     return Response.json({ error: "validation", issues: parsed.error.issues }, { status: 400 });
   }
-  const med = await updateMedicine(userId, Number(id), toCreateInput(parsed.data));
+  let med;
+  try {
+    med = await updateMedicine(userId, Number(id), toCreateInput(parsed.data));
+  } catch (e) {
+    if (e instanceof BadInput) return Response.json({ error: "validation" }, { status: 400 });
+    throw e;
+  }
   if (!med) return Response.json({ error: "not found" }, { status: 404 });
   return Response.json({ id: med.id });
 }

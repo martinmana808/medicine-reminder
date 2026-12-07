@@ -59,6 +59,23 @@ describe.skipIf(!TEST_DB)("dose engine (local test database)", () => {
     await db.getPool().end();
   });
 
+  async function auntieMoments(userId = A) {
+    // Added out of order on purpose: they must land in the order of the day.
+    const cena = await repo.createMoment(userId, { label: "Con la cena" });
+    const six = await repo.createMoment(userId, { time: "06:00" });
+    const dormir = await repo.createMoment(userId, { label: "Antes de dormir" });
+    const comida = await repo.createMoment(userId, { label: "Con la comida" });
+    const nine = await repo.createMoment(userId, { time: "09:00" });
+    return { six, nine, comida, cena, dormir };
+  }
+  async function daily(name: string, momentIds: number[], start = "2026-06-01T05:00:00Z", days: number | null = null) {
+    return repo.createMedicine(
+      A,
+      { name, type: "daily", intervalHours: null, dailyTimes: null, momentIds, startAt: at(start), durationDays: days },
+      at(start),
+    );
+  }
+
   it("keeps reminding when doses are never marked (the old stuck-reminder bug)", async () => {
     const med = await every8h();
     const r1 = await repo.sweep(at("2026-06-01T09:00:00Z"));
@@ -210,5 +227,101 @@ describe.skipIf(!TEST_DB)("dose engine (local test database)", () => {
   it("replayed offline actions are applied once", async () => {
     expect(await repo.claimAction("act-1", A)).toBe(true);
     expect(await repo.claimAction("act-1", A)).toBe(false);
+  });
+
+  it("moments land in the order of the day and can be moved", async () => {
+    const m = await auntieMoments();
+    const names = (await repo.listMoments(A)).map((x) => x.label ?? x.time);
+    expect(names).toEqual(["06:00", "09:00", "Con la comida", "Con la cena", "Antes de dormir"]);
+    await repo.moveMoment(A, m.dormir.id, -1);
+    expect((await repo.listMoments(A)).map((x) => x.label ?? x.time).slice(3)).toEqual(["Antes de dormir", "Con la cena"]);
+    // Same time or same label again → the existing moment.
+    expect((await repo.createMoment(A, { time: "06:00" })).id).toBe(m.six.id);
+    expect((await repo.createMoment(A, { label: "con la comida" })).id).toBe(m.comida.id);
+    expect(await repo.listMoments(B)).toHaveLength(0);
+  });
+
+  it("a label-only medicine has no reminders and is ticked per day", async () => {
+    const m = await auntieMoments();
+    const med = await daily("Islotin", [m.comida.id, m.cena.id]);
+    expect(med.nextDueAt).toBeNull();
+    expect(med.active).toBe(true);
+    expect(await repo.sweep(at("2026-06-01T16:00:00Z"))).toHaveLength(0);
+    expect(await repo.checkMoment(A, med.id, m.comida.id, "2026-06-01", at("2026-06-01T16:10:00Z"))).toBe("taken");
+    expect(await repo.checkMoment(A, med.id, m.comida.id, "2026-06-01", at("2026-06-01T16:20:00Z"))).toBe("already");
+    expect(await repo.checkMoment(B, med.id, m.comida.id, "2026-06-01", at("2026-06-01T16:20:00Z"))).toBe("not_found");
+    expect(await repo.checkMoment(A, med.id, m.six.id, "2026-06-01", at("2026-06-01T16:20:00Z"))).toBe("not_found");
+    expect(await repo.listChecks(A, "2026-06-01", "2026-06-01")).toHaveLength(1);
+    expect(await repo.uncheckMoment(A, med.id, m.comida.id, "2026-06-01")).toBe(true);
+    expect(await repo.listChecks(A, "2026-06-01", "2026-06-01")).toHaveLength(0);
+  });
+
+  it("a label-only course finishes on its end date", async () => {
+    const m = await auntieMoments();
+    const med = await daily("Islotin", [m.comida.id], "2026-06-01T05:00:00Z", 2);
+    await repo.sweep(at("2026-06-03T06:00:00Z"));
+    expect((await repo.getMedicine(A, med.id))!.active).toBe(false);
+  });
+
+  it("one reminder time groups every medicine due then; follow-ups stop after two", async () => {
+    const m = await auntieMoments();
+    const a = await daily("Clopidep", [m.nine.id]);
+    const b = await daily("Nidib", [m.nine.id]);
+    const first = await repo.sweep(at("2026-06-01T09:00:00Z"));
+    expect(first.map((r) => r.medicineName).sort()).toEqual(["Clopidep", "Nidib"]);
+    expect(new Set(first.map((r) => r.scheduledAt.toISOString()))).toEqual(new Set(["2026-06-01T09:00:00.000Z"]));
+    expect(first.every((r) => !r.repeat)).toBe(true);
+    // Clopidep taken; Nidib not → only Nidib gets the follow-ups.
+    await repo.takeSlot(A, a.id, at("2026-06-01T09:00:00Z"), at("2026-06-01T09:05:00Z"));
+    const r1 = await repo.sweep(at("2026-06-01T09:15:00Z"));
+    expect(r1.map((r) => [r.medicineName, r.repeat])).toEqual([["Nidib", true]]);
+    expect(await repo.sweep(at("2026-06-01T09:20:00Z"))).toHaveLength(0);
+    expect(await repo.sweep(at("2026-06-01T09:30:00Z"))).toHaveLength(1);
+    expect(await repo.sweep(at("2026-06-01T09:45:00Z"))).toHaveLength(0);
+    expect(b.id).toBeGreaterThan(0);
+  });
+
+  it("taking a specific slot: due, early (next only), not later or missed", async () => {
+    const m = await auntieMoments();
+    const med = await daily("Levo", [m.six.id, m.nine.id], "2026-06-01T05:00:00Z");
+    expect(iso(med.nextDueAt)).toBe("2026-06-01T06:00:00.000Z");
+    // 09:00 is not the next dose yet → refused.
+    expect((await repo.takeSlot(A, med.id, at("2026-06-01T09:00:00Z"), at("2026-06-01T05:30:00Z"))).kind).toBe("not_found");
+    // 06:00 taken a bit early.
+    expect((await repo.takeSlot(A, med.id, at("2026-06-01T06:00:00Z"), at("2026-06-01T05:40:00Z"))).kind).toBe("taken");
+    expect(iso(await nextOf(A, med.id))).toBe("2026-06-01T09:00:00.000Z");
+    expect((await repo.takeSlot(A, med.id, at("2026-06-01T06:00:00Z"), at("2026-06-01T05:50:00Z"))).kind).toBe("already");
+    // A once-a-day pill stays takeable all day: 09:00 due, tapped at 19:00, still counts for 09:00.
+    await repo.sweep(at("2026-06-01T09:00:00Z"));
+    expect((await repo.takeSlot(A, med.id, at("2026-06-01T09:00:00Z"), at("2026-06-01T19:00:00Z"))).kind).toBe("taken");
+  });
+
+  it("changing a moment's time moves every medicine at that time", async () => {
+    const m = await auntieMoments();
+    const med = await daily("Levo", [m.six.id], "2026-06-01T05:00:00Z");
+    expect(await repo.updateMoment(A, m.six.id, { time: "07:00" }, at("2026-06-01T05:00:00Z"))).toBe(true);
+    const fresh = (await repo.getMedicine(A, med.id))!;
+    expect(fresh.dailyTimes).toEqual(["07:00"]);
+    expect(iso(fresh.nextDueAt)).toBe("2026-06-01T07:00:00.000Z");
+    expect(await repo.updateMoment(A, m.six.id, { time: "09:00" })).toBe(false); // taken by another moment
+  });
+
+  it("a moment in use can't be deleted", async () => {
+    const m = await auntieMoments();
+    await daily("Islotin", [m.comida.id]);
+    const r = await repo.deleteMoment(A, m.comida.id);
+    expect(r).toEqual({ kind: "in_use", names: ["Islotin"] });
+    expect((await repo.deleteMoment(A, m.cena.id)).kind).toBe("deleted");
+    expect((await repo.listMoments(A)).map((x) => x.position)).toEqual([0, 1, 2, 3]);
+  });
+
+  it("old-style daily times get time moments", async () => {
+    const med = await repo.createMedicine(
+      A,
+      { name: "Old", type: "daily", intervalHours: null, dailyTimes: ["20:00", "08:00"], startAt: at("2026-06-01T07:00:00Z"), durationDays: null },
+      at("2026-06-01T07:00:00Z"),
+    );
+    expect(med.momentIds).toHaveLength(2);
+    expect((await repo.listMoments(A)).map((x) => x.time)).toEqual(["08:00", "20:00"]);
   });
 });

@@ -79,3 +79,33 @@ create table if not exists heartbeat (
   name text primary key,
   at timestamptz not null
 );
+
+-- Moments of the day (added 2026-12-07). Each person has an ordered list:
+-- either a clock time ("06:00", reminders fire) or a label with no time
+-- ("Con la comida": no reminder, a tick on Today). Daily medicines point at
+-- moments; their daily_times are the times of their timed moments.
+create table if not exists moments (
+  id serial primary key,
+  user_id text not null references "user"(id) on delete cascade,
+  label text,
+  time text,
+  position int not null default 0,
+  created_at timestamptz not null default now(),
+  check ((label is null) <> (time is null))
+);
+create index if not exists idx_moments_user on moments (user_id, position);
+create unique index if not exists uq_moments_time on moments (user_id, time) where time is not null;
+
+alter table medicines add column if not exists moment_ids int[];
+
+-- Repeat reminders: how many follow-ups a due dose has had (stops at 2).
+alter table doses add column if not exists nudges int not null default 0;
+
+-- A label moment has no time, so "taken" is a tick for medicine + moment + day.
+create table if not exists checks (
+  medicine_id int not null references medicines(id) on delete cascade,
+  moment_id int not null references moments(id) on delete cascade,
+  day date not null,
+  taken_at timestamptz not null default now(),
+  primary key (medicine_id, moment_id, day)
+);

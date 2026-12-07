@@ -26,7 +26,7 @@ export function Footer({ labels }: { labels: { today: string; history: string; s
               href={href}
               aria-label={label}
               aria-current={active ? "page" : undefined}
-              className={`flex flex-col items-center gap-1 px-6 py-3 text-[11px] font-semibold ${
+              className={`flex flex-col items-center gap-1 px-6 py-3 text-sm font-semibold ${
                 active ? "text-ink" : "text-ink/35"
               }`}
             >

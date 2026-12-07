@@ -8,6 +8,7 @@ export interface ActionClaims {
   u: string; // user id
   m: number; // medicine id
   d: number; // dose id
+  ds?: number[]; // all doses in a grouped reminder ("Took them all")
   e: number; // expiry (ms since epoch)
 }
 
@@ -39,6 +40,7 @@ export function readActionToken(token: unknown, now = Date.now()): ActionClaims 
     const c = JSON.parse(Buffer.from(data, "base64url").toString()) as ActionClaims;
     if (typeof c.u !== "string" || typeof c.m !== "number" || typeof c.d !== "number") return null;
     if (typeof c.e !== "number" || c.e < now) return null;
+    if (c.ds !== undefined && !(Array.isArray(c.ds) && c.ds.every((x) => typeof x === "number"))) return null;
     return c;
   } catch {
     return null;

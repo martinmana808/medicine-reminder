@@ -10,6 +10,7 @@ export const medicineSchema = z
       .array(z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use HH:MM"))
       .nullable()
       .optional(),
+    momentIds: z.array(z.number().int().positive()).max(24).nullable().optional(),
     startAt: z.string().min(1),
     durationDays: z.number().int().positive().max(3650).nullable().optional(),
   })
@@ -18,8 +19,8 @@ export const medicineSchema = z
     { message: "intervalHours is required for interval medicines", path: ["intervalHours"] },
   )
   .refine(
-    (v) => v.type !== "daily" || (v.dailyTimes?.length ?? 0) > 0,
-    { message: "dailyTimes is required for daily medicines", path: ["dailyTimes"] },
+    (v) => v.type !== "daily" || (v.momentIds?.length ?? 0) > 0 || (v.dailyTimes?.length ?? 0) > 0,
+    { message: "pick at least one moment for daily medicines", path: ["momentIds"] },
   );
 
 export function toCreateInput(
@@ -31,6 +32,7 @@ export function toCreateInput(
     intervalHours: data.type === "interval" ? data.intervalHours ?? null : null,
     dailyTimes:
       data.type === "daily" ? (data.dailyTimes ?? []).slice().sort() : null,
+    momentIds: data.type === "daily" && data.momentIds?.length ? [...new Set(data.momentIds)] : null,
     startAt: new Date(data.startAt),
     durationDays: data.durationDays ?? null,
   };

@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/session";
-import { getMedicine } from "@/lib/repo";
+import { getMedicine, listMoments } from "@/lib/repo";
 import { t } from "@/lib/i18n";
 import { MedicineForm } from "@/components/MedicineForm";
 import { DeleteButton } from "@/components/DeleteButton";
@@ -16,7 +16,7 @@ export default async function EditPage({ params }: { params: Promise<{ id: strin
   const user = await requireUser();
   const lang = user.language;
   const { id } = await params;
-  const med = await getMedicine(user.id, Number(id));
+  const [med, moments] = await Promise.all([getMedicine(user.id, Number(id)), listMoments(user.id)]);
   if (!med) notFound();
 
   const durationDays = med.endAt
@@ -32,12 +32,13 @@ export default async function EditPage({ params }: { params: Promise<{ id: strin
         <h1 className="text-5xl font-black leading-[1.05] tracking-tighter">{med.name}</h1>
         <MedicineForm
           lang={lang}
+          moments={moments}
           initial={{
             id: med.id,
             name: med.name,
             type: med.type,
             intervalHours: med.intervalHours,
-            dailyTimes: med.dailyTimes,
+            momentIds: med.momentIds,
             startAtIso: med.startAt.toISOString(),
             durationDays,
           }}
