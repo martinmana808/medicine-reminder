@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { t, type Lang } from "@/lib/i18n";
 
-type State = "checking" | "unsupported" | "denied" | "off" | "on";
+type State = "checking" | "install" | "unsupported" | "denied" | "off" | "on";
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
@@ -23,7 +23,18 @@ function supported() {
   );
 }
 
+/** iPhone/iPad Safari only allows reminders once Meds is on the home screen. */
+function iosNeedsInstall() {
+  const ua = navigator.userAgent;
+  const ios = /iPhone|iPad|iPod/.test(ua) || (ua.includes("Macintosh") && navigator.maxTouchPoints > 1);
+  const standalone =
+    (navigator as Navigator & { standalone?: boolean }).standalone === true ||
+    window.matchMedia("(display-mode: standalone)").matches;
+  return ios && !standalone;
+}
+
 async function currentState(): Promise<{ state: State; sub: PushSubscription | null }> {
+  if (iosNeedsInstall()) return { state: "install", sub: null };
   if (!supported()) return { state: "unsupported", sub: null };
   if (Notification.permission === "denied") return { state: "denied", sub: null };
   const reg = await navigator.serviceWorker.getRegistration();
@@ -38,6 +49,49 @@ async function saveSub(sub: PushSubscription) {
     body: JSON.stringify(sub),
   });
   if (!res.ok) throw new Error(`save ${res.status}`);
+}
+
+function ShareIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      className="mx-1 inline-block h-5 w-5 align-[-3px]"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      <path d="M12 3v12M7 8l5-5 5 5" />
+      <path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7" />
+    </svg>
+  );
+}
+
+/** Step-by-step: put Meds on the iPhone home screen so reminders can work. */
+function IosInstallSteps({ lang }: { lang: Lang }) {
+  return (
+    <div className="space-y-4 rounded-3xl bg-ink/6 p-5">
+      <p className="text-lg font-bold leading-snug">
+        <span className="mr-2 inline-block h-2.5 w-2.5 rounded-full bg-alert align-middle" aria-hidden />
+        {t(lang, "reminders.iosTitle")}
+      </p>
+      <ol className="space-y-3 text-lg leading-snug">
+        {(["reminders.iosStep1", "reminders.iosStep2", "reminders.iosStep3"] as const).map((k, i) => (
+          <li key={k} className="flex gap-3">
+            <span className="tabular flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-ink font-bold text-bg">
+              {i + 1}
+            </span>
+            <span className="pt-0.5">
+              {t(lang, k)}
+              {i === 0 && <ShareIcon />}
+            </span>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
 }
 
 /**
@@ -116,6 +170,8 @@ export function RemindersControl({
     setMsg(t(lang, n > 0 ? "reminders.testSent" : "reminders.testNone"));
     setBusy(false);
   }
+
+  if (state === "install") return <IosInstallSteps lang={lang} />;
 
   if (variant === "banner") {
     if (state !== "off" && state !== "denied") return null;

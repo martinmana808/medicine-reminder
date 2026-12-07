@@ -26,10 +26,12 @@ export function timeToDate(hhmm: string): Date {
  */
 export function TakeButtons({
   medicineId,
+  name,
   lang,
   primary = false,
 }: {
   medicineId: number;
+  name: string;
   lang: Lang;
   primary?: boolean;
 }) {
@@ -58,40 +60,46 @@ export function TakeButtons({
   }
 
   if (picking) {
+    const titleId = `when-${medicineId}`;
     return (
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="space-y-4 rounded-3xl bg-ink/6 p-5" role="group" aria-labelledby={titleId}>
+        <p id={titleId} className="text-xl font-bold leading-snug">
+          {t(lang, "action.whenTitle", { name })}
+        </p>
         <input
           type="time"
           value={when}
           onChange={(e) => setWhen(e.target.value)}
-          className="field tabular !w-auto"
-          aria-label={t(lang, "action.takenAt")}
+          className="field tabular !bg-bg text-center !text-3xl font-bold !py-4"
+          aria-labelledby={titleId}
         />
-        <button
-          className="pill pill-solid"
-          disabled={busy || !when}
-          onClick={() => take(timeToDate(when), true)}
-        >
-          {t(lang, "common.save")}
-        </button>
-        <button className="pill text-ink/60" onClick={() => setPicking(false)}>
-          {t(lang, "common.cancel")}
-        </button>
+        <div className="flex gap-2">
+          <button
+            className="pill pill-solid flex-1 !py-4 !text-lg"
+            disabled={busy || !when}
+            onClick={() => take(timeToDate(when), true)}
+          >
+            {t(lang, "common.save")}
+          </button>
+          <button className="pill flex-1 !py-4 !text-lg text-ink/60" onClick={() => setPicking(false)}>
+            {t(lang, "common.cancel")}
+          </button>
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className={primary ? "space-y-3" : "flex flex-wrap items-center gap-x-4 gap-y-2"}>
       <button
-        className={`pill ${primary ? "pill-solid" : "pill-soft"}`}
+        className={`pill ${primary ? "pill-solid w-full !py-5 !text-xl" : "pill-soft !py-3 !px-6 !text-base"}`}
         disabled={busy}
         onClick={() => take(new Date(), false)}
       >
         {t(lang, "action.taken")}
       </button>
       <button
-        className="pill text-ink/60"
+        className={`block py-2 font-semibold text-ink/60 underline underline-offset-4 ${primary ? "mx-auto" : ""}`}
         onClick={() => {
           setWhen(nowHHMM());
           setPicking(true);

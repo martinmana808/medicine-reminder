@@ -84,3 +84,22 @@ body {
 .field:focus {
   box-shadow: inset 0 0 0 2px var(--ink);
 }
+
+/* iOS Safari gives date/time inputs a fixed intrinsic width that ignores
+   width: 100% and spills off the screen. Let them shrink like other fields. */
+input[type="date"],
+input[type="time"],
+input[type="datetime-local"] {
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 3rem;
+}
+input::-webkit-date-and-time-value {
+  text-align: left;
+}
+input.text-center::-webkit-date-and-time-value {
+  text-align: center;
+}

@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { RemindersControl } from "./RemindersControl";
 import { t, type Lang } from "@/lib/i18n";
 
@@ -12,6 +12,12 @@ import { t, type Lang } from "@/lib/i18n";
 export function WelcomeActions({ lang }: { lang: Lang }) {
   const router = useRouter();
   const [enabled, setEnabled] = useState(false);
+  // The Chrome tip is for Android; iPhones get their own steps above it.
+  const ios = useSyncExternalStore(
+    () => () => {},
+    () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.userAgent.includes("Macintosh") && navigator.maxTouchPoints > 1),
+    () => false,
+  );
 
   useEffect(() => {
     fetch("/api/settings", {
@@ -37,7 +43,7 @@ export function WelcomeActions({ lang }: { lang: Lang }) {
   return (
     <div className="space-y-6">
       <RemindersControl lang={lang} variant="welcome" onEnabled={() => setEnabled(true)} />
-      <p className="text-sm text-ink/60">{t(lang, "welcome.install")}</p>
+      {!ios && <p className="text-sm text-ink/60">{t(lang, "welcome.install")}</p>}
       <button className={`pill w-full ${enabled ? "pill-solid" : "pill-soft"}`} onClick={done}>
         {enabled ? t(lang, "welcome.continue") : t(lang, "welcome.skip")}
       </button>

@@ -38,20 +38,28 @@ export default async function Today() {
   const finished = meds.filter((m) => !m.active);
 
   // A dose is "due now" while a tap would still count for it (it's closer
-  // than the next one). Past that point it shows as missed.
-  const dueNow: { med: Medicine; dose: Dose }[] = [];
+  // than the next one). Past that point it shows as missed. A dose whose time
+  // has come is due now even if the reminder clock hasn't run yet.
+  const dueNow: { med: Medicine; at: Date }[] = [];
   const missedBy = new Map<number, Dose[]>();
   for (const d of missed) missedBy.set(d.medicineId, [...(missedBy.get(d.medicineId) ?? []), d]);
   for (const med of active) {
     const prev = latest.get(med.id);
-    if (prev?.status !== "due") continue;
-    if (takeTarget(prev, med.nextDueAt, now) === "prev") dueNow.push({ med, dose: prev });
-    else missedBy.set(med.id, [prev, ...(missedBy.get(med.id) ?? [])]);
+    if (prev?.status === "due") {
+      if (takeTarget(prev, med.nextDueAt, now) === "prev") {
+        dueNow.push({ med, at: prev.scheduledAt });
+        continue;
+      }
+      missedBy.set(med.id, [prev, ...(missedBy.get(med.id) ?? [])]);
+    }
+    if (med.nextDueAt && med.nextDueAt.getTime() <= now.getTime()) dueNow.push({ med, at: med.nextDueAt });
   }
   const dueIds = new Set(dueNow.map((d) => d.med.id));
 
   // Hero: the next upcoming dose (and everything due at that same minute).
-  const upcoming = active.filter((m) => m.nextDueAt).sort((a, b) => a.nextDueAt!.getTime() - b.nextDueAt!.getTime());
+  const upcoming = active
+    .filter((m) => m.nextDueAt && m.nextDueAt.getTime() > now.getTime())
+    .sort((a, b) => a.nextDueAt!.getTime() - b.nextDueAt!.getTime());
   const nextAt = upcoming[0]?.nextDueAt ?? null;
   const nextNames = nextAt
     ? upcoming
@@ -84,20 +92,20 @@ export default async function Today() {
         <section className="space-y-6" aria-label={t(lang, "today.dueNow")}>
           <p className="label">{t(lang, "today.dueNow")}</p>
           <ul className="space-y-8">
-            {dueNow.map(({ med, dose }) => {
-              const late = now.getTime() - dose.scheduledAt.getTime() > LATE_MS;
+            {dueNow.map(({ med, at }) => {
+              const late = now.getTime() - at.getTime() > LATE_MS;
               return (
-                <li key={dose.id} className="space-y-4">
+                <li key={`${med.id}-${at.getTime()}`} className="space-y-4">
                   <div className="space-y-1">
                     <p className="text-5xl font-black leading-[1.05] tracking-tighter">{med.name}</p>
                     <p className="tabular text-ink/60">
                       {late && (
                         <span className="mr-2 inline-block h-2 w-2 rounded-full bg-alert align-middle" aria-hidden />
                       )}
-                      {t(lang, "today.dueAt", { time: fmtTime(dose.scheduledAt, tz, lang) })}
+                      {t(lang, "today.dueAt", { time: fmtTime(at, tz, lang) })}
                     </p>
                   </div>
-                  <TakeButtons medicineId={med.id} lang={lang} primary />
+                  <TakeButtons medicineId={med.id} name={med.name} lang={lang} primary />
                 </li>
               );
             })}
@@ -160,7 +168,7 @@ export default async function Today() {
                       {t(lang, "today.missed", { when: fmtWhen(d.scheduledAt, tz, now, lang) })}
                     </p>
                   ))}
-                  <TakeButtons medicineId={med.id} lang={lang} />
+                  <TakeButtons medicineId={med.id} name={med.name} lang={lang} />
                 </li>
               );
             })}
