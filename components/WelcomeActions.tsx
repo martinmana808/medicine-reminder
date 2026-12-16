@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { Reveal } from "@/components/Reveal";
 import { RemindersControl } from "./RemindersControl";
 import { t, type Lang } from "@/lib/i18n";
 
@@ -43,7 +44,9 @@ export function WelcomeActions({ lang }: { lang: Lang }) {
   return (
     <div className="space-y-6">
       <RemindersControl lang={lang} variant="welcome" onEnabled={() => setEnabled(true)} />
-      {!ios && <p className="text-sm text-ink/60">{t(lang, "welcome.install")}</p>}
+      <Reveal show={!ios}>
+        <p className="text-sm text-ink/60">{t(lang, "welcome.install")}</p>
+      </Reveal>
       <button className={`pill w-full ${enabled ? "pill-solid" : "pill-soft"}`} onClick={done}>
         {enabled ? t(lang, "welcome.continue") : t(lang, "welcome.skip")}
       </button>

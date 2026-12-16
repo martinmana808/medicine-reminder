@@ -10,7 +10,18 @@ const base = {
   strokeLinejoin: "round" as const,
 };
 
-/** Today: a capsule. */
+/** Today: a calendar page with a tick. */
+export function TodayIcon({ className }: P) {
+  return (
+    <svg {...base} className={className} aria-hidden>
+      <rect x="3.5" y="5" width="17" height="15.5" rx="3" />
+      <path d="M8 3v4M16 3v4M3.5 10h17" />
+      <path d="M9 15l2 2 4-4" />
+    </svg>
+  );
+}
+
+/** Medicines: a capsule. */
 export function PillIcon({ className }: P) {
   return (
     <svg {...base} className={className} aria-hidden>

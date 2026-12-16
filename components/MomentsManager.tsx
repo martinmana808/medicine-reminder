@@ -1,25 +1,30 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { startTransition, useState, ViewTransition } from "react";
 import { t, type Lang } from "@/lib/i18n";
-import { MOMENT_SUGGESTIONS, momentName } from "@/lib/moments-shared";
+import { clockName, momentName, roughTime } from "@/lib/moments-shared";
+import { LabelMomentPanel } from "@/components/LabelMomentPanel";
 import type { Moment } from "@/lib/types";
+import { Reveal, useLast } from "@/components/Reveal";
 
 /**
  * Settings → Moments of the day: the order Today shows them in, move up or
- * down, change a time or a name, delete one nothing uses, add new ones.
+ * down, change a time or a name (and a name's rough time), delete one nothing
+ * uses, add new ones. Moving one slides it into its new place (view transition).
  */
 export function MomentsManager({ initial, lang }: { initial: Moment[]; lang: Lang }) {
   const router = useRouter();
   const [moments, setMoments] = useState(initial);
   const [editing, setEditing] = useState<number | null>(null);
   const [value, setValue] = useState("");
+  const [usual, setUsual] = useState("");
   const [adding, setAdding] = useState<null | "time" | "label">(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const shownMsg = useLast(msg);
 
-  async function call(url: string, method: string, body?: unknown) {
+  async function call(url: string, method: string, body?: unknown): Promise<boolean> {
     setBusy(true);
     setMsg(null);
     const res = await fetch(url, {
@@ -28,140 +33,178 @@ export function MomentsManager({ initial, lang }: { initial: Moment[]; lang: Lan
       body: body ? JSON.stringify(body) : undefined,
     }).catch(() => null);
     setBusy(false);
-    if (!res) return setMsg(t(lang, "form.offline"));
+    const fail = (m: string) => {
+      setMsg(m);
+      return false;
+    };
+    if (!res) return fail(t(lang, "form.offline"));
     const out = (await res.json().catch(() => ({}))) as { moments?: Moment[]; error?: string; names?: string[] };
-    if (out.error === "in_use") return setMsg(t(lang, "moments.inUse", { names: (out.names ?? []).join(", ") }));
-    if (res.status === 409) return setMsg(t(lang, "moments.dupTime"));
-    if (!res.ok || !out.moments) return setMsg(t(lang, "result.error"));
-    setMoments(out.moments);
-    setEditing(null);
-    setAdding(null);
-    setValue("");
+    if (out.error === "in_use") return fail(t(lang, "moments.inUse", { names: (out.names ?? []).join(", ") }));
+    if (res.status === 409) return fail(t(lang, "moments.dupTime"));
+    if (!res.ok || !out.moments) return fail(t(lang, "result.error"));
+    const next = out.moments;
+    startTransition(() => {
+      setMoments(next);
+      setEditing(null);
+      setAdding(null);
+      setValue("");
+    });
     router.refresh();
+    return true;
   }
 
-  const usedLabels = new Set(moments.map((m) => m.label?.toLowerCase()).filter(Boolean));
+  function startAdding(kind: "time" | "label") {
+    setEditing(null);
+    setValue(kind === "time" ? "08:00" : "");
+    setAdding(kind);
+  }
+
+  const usedLabels = new Set(moments.flatMap((m) => (m.label ? [m.label.toLowerCase()] : [])));
 
   return (
     <div className="space-y-4">
-      <p className="text-ink/60">{t(lang, "moments.hint")}</p>
-      {moments.length === 0 && <p className="text-ink/60">{t(lang, "moments.empty")}</p>}
+      <p className="text-sm text-ink/60">{t(lang, "moments.hint")}</p>
+      <Reveal show={moments.length === 0}>
+        <p className="text-ink/60">{t(lang, "moments.empty")}</p>
+      </Reveal>
 
-      <ul className="border-t-2 border-ink">
+      <ul className="overflow-hidden rounded-3xl bg-surface">
         {moments.map((m, i) => (
-          <li key={m.id} className="border-b border-ink/12 py-3 last:border-b-0">
-            {editing === m.id ? (
-              <div className="space-y-3">
-                <input
-                  className={`field !py-4 !text-xl ${m.time ? "tabular text-center font-bold" : ""}`}
-                  type={m.time ? "time" : "text"}
-                  value={value}
-                  onChange={(e) => setValue(e.target.value)}
-                  aria-label={momentName(m)}
-                />
-                <div className="flex gap-2">
+          <ViewTransition key={m.id} enter="item-in" exit="item-out">
+            <li className="border-b border-ink/12 px-4 last:border-b-0">
+              <Reveal show={editing !== m.id}>
+                <div className="flex items-center gap-2 py-3">
                   <button
-                    className="pill pill-solid flex-1 !py-3 !text-lg"
-                    disabled={busy || !value.trim()}
-                    onClick={() => call(`/api/moments/${m.id}`, "PATCH", m.time ? { time: value } : { label: value.trim() })}
+                    className="min-w-0 flex-1 py-1 text-left"
+                    onClick={() => {
+                      setAdding(null);
+                      setValue(m.time ?? m.label ?? "");
+                      setUsual(roughTime(m) ?? "");
+                      setMsg(null);
+                      setEditing(m.id);
+                    }}
                   >
-                    {t(lang, "common.save")}
+                    <span className="tabular block text-lg font-bold">{momentName(m)}</span>
+                    <span className="block text-sm text-ink/60">
+                      {m.time
+                        ? t(lang, "moments.reminder")
+                        : roughTime(m)
+                          ? t(lang, "moments.around", { time: clockName(roughTime(m)!) })
+                          : t(lang, "moments.noReminder")}{" "}
+                      · {t(lang, "moments.edit")}
+                    </span>
                   </button>
-                  <button className="pill flex-1 !py-3 !text-lg text-ink/60" onClick={() => setEditing(null)}>
-                    {t(lang, "common.cancel")}
+                  <button
+                    className="pill pill-quiet !h-11 !w-11 !p-0 !text-lg"
+                    aria-label={t(lang, "moments.up")}
+                    disabled={busy || i === 0}
+                    onClick={() => call(`/api/moments/${m.id}`, "PATCH", { move: "up" })}
+                  >
+                    ↑
+                  </button>
+                  <button
+                    className="pill pill-quiet !h-11 !w-11 !p-0 !text-lg"
+                    aria-label={t(lang, "moments.down")}
+                    disabled={busy || i === moments.length - 1}
+                    onClick={() => call(`/api/moments/${m.id}`, "PATCH", { move: "down" })}
+                  >
+                    ↓
                   </button>
                 </div>
-                <button
-                  className="pill pill-alert"
-                  disabled={busy}
-                  onClick={() => call(`/api/moments/${m.id}`, "DELETE")}
-                >
-                  {t(lang, "moments.delete")}
-                </button>
-              </div>
-            ) : (
-              <div className="flex items-center gap-2">
-                <button
-                  className="min-w-0 flex-1 py-1 text-left"
-                  onClick={() => {
-                    setEditing(m.id);
-                    setValue(m.time ?? m.label ?? "");
-                    setMsg(null);
-                  }}
-                >
-                  <span className="tabular block text-xl font-bold">{momentName(m)}</span>
-                  <span className="block text-sm text-ink/60">
-                    {m.time ? t(lang, "moments.reminder") : t(lang, "moments.noReminder")} · {t(lang, "moments.edit")}
-                  </span>
-                </button>
-                <button
-                  className="pill pill-soft !h-12 !w-12 !p-0 !text-xl"
-                  aria-label={t(lang, "moments.up")}
-                  disabled={busy || i === 0}
-                  onClick={() => call(`/api/moments/${m.id}`, "PATCH", { move: "up" })}
-                >
-                  ↑
-                </button>
-                <button
-                  className="pill pill-soft !h-12 !w-12 !p-0 !text-xl"
-                  aria-label={t(lang, "moments.down")}
-                  disabled={busy || i === moments.length - 1}
-                  onClick={() => call(`/api/moments/${m.id}`, "PATCH", { move: "down" })}
-                >
-                  ↓
-                </button>
-              </div>
-            )}
-          </li>
+              </Reveal>
+              <Reveal show={editing === m.id}>
+                <div className="space-y-3 py-4">
+                  <input
+                    className={`field !bg-ink/6 ${m.time ? "tabular text-center !text-xl font-bold" : ""}`}
+                    type={m.time ? "time" : "text"}
+                    value={editing === m.id ? value : (m.time ?? m.label ?? "")}
+                    onChange={(e) => setValue(e.target.value)}
+                    aria-label={momentName(m)}
+                  />
+                  {m.label && (
+                    <label className="block space-y-2">
+                      <span className="block font-semibold">{t(lang, "moments.roughQuestion")}</span>
+                      <input
+                        type="time"
+                        className="field tabular !bg-ink/6 text-center !text-xl font-bold"
+                        value={editing === m.id ? usual : (roughTime(m) ?? "")}
+                        onChange={(e) => setUsual(e.target.value)}
+                      />
+                      <span className="block text-sm text-ink/60">{t(lang, "moments.roughHint")}</span>
+                    </label>
+                  )}
+                  <div className="flex gap-2">
+                    <button
+                      className="pill pill-solid flex-1"
+                      disabled={busy || !value.trim() || (!!m.label && !usual)}
+                      onClick={() =>
+                        call(`/api/moments/${m.id}`, "PATCH", m.time ? { time: value } : { label: value.trim(), usualTime: usual })
+                      }
+                    >
+                      {t(lang, "common.save")}
+                    </button>
+                    <button className="pill flex-1 text-ink/60" onClick={() => setEditing(null)}>
+                      {t(lang, "common.cancel")}
+                    </button>
+                  </div>
+                  <button className="pill pill-quiet !text-alert" disabled={busy} onClick={() => call(`/api/moments/${m.id}`, "DELETE")}>
+                    {t(lang, "moments.delete")}
+                  </button>
+                </div>
+              </Reveal>
+            </li>
+          </ViewTransition>
         ))}
       </ul>
 
-      {msg && <p className="font-semibold text-alert">{msg}</p>}
+      <Reveal show={!!msg}>
+        <p className="font-semibold text-alert">{shownMsg}</p>
+      </Reveal>
 
-      {adding === null ? (
-        <div className="flex flex-wrap gap-x-6 gap-y-2">
-          <button className="py-2 text-lg font-semibold underline underline-offset-4" onClick={() => { setAdding("time"); setValue("08:00"); }}>
+      <Reveal show={adding === null}>
+        <div className="flex flex-wrap gap-x-6 gap-y-1">
+          <button className="py-2 font-semibold underline underline-offset-4" onClick={() => startAdding("time")}>
             {t(lang, "moments.addTime")}
           </button>
-          <button className="py-2 text-lg font-semibold underline underline-offset-4" onClick={() => { setAdding("label"); setValue(""); }}>
+          <button className="py-2 font-semibold underline underline-offset-4" onClick={() => startAdding("label")}>
             {t(lang, "moments.addLabel")}
           </button>
         </div>
-      ) : (
-        <div className="space-y-3 rounded-3xl bg-ink/6 p-5">
-          {adding === "label" && (
-            <div className="flex flex-wrap gap-2">
-              {MOMENT_SUGGESTIONS[lang]
-                .filter((s) => !usedLabels.has(s.toLowerCase()))
-                .map((s) => (
-                  <button key={s} className="pill pill-soft !bg-bg !px-5 !py-3 !text-lg" disabled={busy} onClick={() => call("/api/moments", "POST", { label: s })}>
-                    {s}
-                  </button>
-                ))}
-            </div>
-          )}
+      </Reveal>
+
+      <Reveal show={adding === "time"}>
+        <div className="space-y-3 rounded-3xl bg-surface p-4">
           <input
-            className={`field !bg-bg !py-4 !text-xl ${adding === "time" ? "tabular text-center font-bold" : ""}`}
-            type={adding === "time" ? "time" : "text"}
-            value={value}
-            placeholder={adding === "label" ? t(lang, "form.momentPlaceholder") : undefined}
+            className="field tabular !bg-ink/6 text-center !text-xl font-bold"
+            type="time"
+            value={adding === "time" ? value : "08:00"}
             onChange={(e) => setValue(e.target.value)}
-            aria-label={adding === "time" ? t(lang, "moments.addTime") : t(lang, "moments.addLabel")}
+            aria-label={t(lang, "moments.addTime")}
           />
           <div className="flex gap-2">
             <button
-              className="pill pill-solid flex-1 !py-4 !text-lg"
+              className="pill pill-solid flex-1"
               disabled={busy || !value.trim()}
-              onClick={() => call("/api/moments", "POST", adding === "time" ? { time: value } : { label: value.trim() })}
+              onClick={() => call("/api/moments", "POST", { time: value })}
             >
               {t(lang, "form.addIt")}
             </button>
-            <button className="pill flex-1 !py-4 !text-lg text-ink/60" onClick={() => setAdding(null)}>
+            <button className="pill flex-1 text-ink/60" onClick={() => setAdding(null)}>
               {t(lang, "common.cancel")}
             </button>
           </div>
         </div>
-      )}
+      </Reveal>
+
+      <Reveal show={adding === "label"}>
+        <LabelMomentPanel
+          lang={lang}
+          usedLabels={usedLabels}
+          busy={busy}
+          onAdd={(label, usualTime) => call("/api/moments", "POST", { label, usualTime })}
+          onCancel={() => setAdding(null)}
+        />
+      </Reveal>
     </div>
   );
 }

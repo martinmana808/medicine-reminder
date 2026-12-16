@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { Reveal } from "@/components/Reveal";
 
 /** First-run hint: shown until the History screen has been opened three times. */
 export function HistoryHint({ text }: { text: string }) {
@@ -11,6 +12,9 @@ export function HistoryHint({ text }: { text: string }) {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setShow(seen < 3);
   }, []);
-  if (!show) return null;
-  return <p className="text-sm text-ink/60">{text}</p>;
+  return (
+    <Reveal show={show}>
+      <p className="text-sm text-ink/60">{text}</p>
+    </Reveal>
+  );
 }

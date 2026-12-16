@@ -16,8 +16,18 @@ export interface Medicine {
   startAt: Date;
   endAt: Date | null;
   nextDueAt: Date | null;
+  /** Still running (false once the course has finished). */
   active: boolean;
+  /** Paused since then (no reminders, not on Today), or null. */
+  pausedAt: Date | null;
   createdAt: Date;
+}
+
+/** A finished pause of a medicine. */
+export interface Pause {
+  medicineId: number;
+  from: Date;
+  to: Date;
 }
 
 export interface Dose {
@@ -62,6 +72,8 @@ export interface Moment {
   id: number;
   label: string | null;
   time: string | null; // "HH:MM"
+  /** Label moments: roughly when it happens ("HH:MM"), for "not taken" after 2 hours. No reminder. */
+  usualTime: string | null;
   position: number;
 }
 
@@ -71,4 +83,15 @@ export interface Check {
   momentId: number;
   day: string; // yyyy-MM-dd in the person's time zone
   takenAt: Date;
+}
+
+/** How much a caregiver wants to hear: every take and every miss, misses only, or nothing. */
+export type CareNotify = "all" | "missed" | "none";
+
+/** Someone in a care link, seen from the other side. */
+export interface CarePerson {
+  id: string;
+  name: string;
+  /** Caregiver side only: what they get told about this person. */
+  notify: CareNotify;
 }

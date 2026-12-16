@@ -6,10 +6,10 @@ const tz = "America/Argentina/Buenos_Aires"; // UTC-3
 const at = (s: string) => new Date(s);
 
 const moments: Moment[] = [
-  { id: 1, label: null, time: "06:00", position: 0 },
-  { id: 2, label: null, time: "09:00", position: 1 },
-  { id: 3, label: "Con la comida", time: null, position: 2 },
-  { id: 4, label: "Antes de dormir", time: null, position: 3 },
+  { id: 1, label: null, time: "06:00", usualTime: null, position: 0 },
+  { id: 2, label: null, time: "09:00", usualTime: null, position: 1 },
+  { id: 3, label: "Con la comida", time: null, usualTime: "13:00", position: 2 },
+  { id: 4, label: "Antes de dormir", time: null, usualTime: null, position: 3 },
 ];
 
 function med(id: number, name: string, momentIds: number[], next: string | null, extra: Partial<Medicine> = {}): Medicine {
@@ -26,6 +26,7 @@ function med(id: number, name: string, momentIds: number[], next: string | null,
     endAt: null,
     nextDueAt: next ? at(next) : null,
     active: true,
+    pausedAt: null,
     createdAt: at("2026-12-01T03:00:00Z"),
     ...extra,
   };
@@ -83,6 +84,76 @@ describe("today's checklist", () => {
     const m = med(7, "New", [1, 2], "2026-12-07T12:00:00Z");
     const { groups } = buildToday({ medicines: [m], moments, doses: [], checks: [], now, tz });
     expect(groups.map((g) => g.name)).toEqual(["9:00"]);
+  });
+
+  it("two hours past its time, an untaken dose shows as not taken but can still be ticked", () => {
+    // 9:00 Buenos Aires = 12:00 UTC. At 10:59 it's still "due"; at 11:00 it's "late".
+    const before = buildToday({ medicines: [nidib], moments, doses, checks: [], now: at("2026-12-07T13:59:00Z"), tz });
+    expect(before.groups.find((g) => g.name === "9:00")!.rows[0].state).toBe("due");
+    const after = buildToday({ medicines: [nidib], moments, doses, checks: [], now: at("2026-12-07T14:00:00Z"), tz });
+    const nine = after.groups.find((g) => g.name === "9:00")!;
+    expect([nine.state, nine.rows[0].state, nine.rows[0].canTake]).toEqual(["late", "late", true]);
+  });
+
+  it("a moment with no exact time goes late two hours after its rough time", () => {
+    // "Con la comida" is roughly 13:00 → not taken from 15:00 (18:00 UTC).
+    const at1459 = buildToday({ medicines: [islotin], moments, doses: [], checks: [], now: at("2026-12-07T17:59:00Z"), tz });
+    expect(at1459.groups[0].rows[0].state).toBe("open");
+    const at1500 = buildToday({ medicines: [islotin], moments, doses: [], checks: [], now: at("2026-12-07T18:00:00Z"), tz });
+    expect([at1500.groups[0].state, at1500.groups[0].rows[0].state, at1500.groups[0].rows[0].canTake]).toEqual([
+      "late",
+      "late",
+      true,
+    ]);
+    // Ticked late is just taken.
+    const ticked = buildToday({
+      medicines: [islotin],
+      moments,
+      doses: [],
+      checks: [{ medicineId: 4, momentId: 3, day: "2026-12-07", takenAt: at("2026-12-07T18:30:00Z") }],
+      now: at("2026-12-07T19:00:00Z"),
+      tz,
+    });
+    expect(ticked.groups[0].state).toBe("done");
+  });
+
+  it("an older label with no rough time uses a guess from its words", () => {
+    // "Antes de dormir" has no rough time saved: guessed 23:00, so late from 01:00 the next day only.
+    const night = buildToday({ medicines: [clonagin], moments, doses: [], checks: [], now: at("2026-12-08T02:30:00Z"), tz });
+    expect(night.groups[0].rows[0].state).toBe("open");
+  });
+
+  it("a paused medicine isn't on the day at all, even with a dose or a tick", () => {
+    const paused = { ...nidib, pausedAt: at("2026-12-07T12:30:00Z") };
+    const pausedLabel = { ...islotin, pausedAt: at("2026-12-07T12:30:00Z") };
+    const { groups } = buildToday({
+      medicines: [clopi, paused, pausedLabel],
+      moments,
+      doses,
+      checks: [{ medicineId: 4, momentId: 3, day: "2026-12-07", takenAt: at("2026-12-07T16:00:00Z") }],
+      now,
+      tz,
+    });
+    expect(groups.map((g) => [g.name, g.rows.map((r) => r.name)])).toEqual([["9:00", ["Clopidep"]]]);
+  });
+
+  it("the day it comes back, a moment that fell inside the pause isn't expected", () => {
+    // Paused until 14:00 (17:00 UTC): lunch (13:00) was inside the pause, bedtime wasn't.
+    const both = med(9, "Aspirina", [3, 4], null);
+    const pauses = [{ medicineId: 9, from: at("2026-12-01T12:00:00Z"), to: at("2026-12-07T17:00:00Z") }];
+    const { groups } = buildToday({ medicines: [both], moments, doses: [], checks: [], pauses, now: at("2026-12-07T20:00:00Z"), tz });
+    expect(groups.map((g) => [g.name, g.rows[0].state])).toEqual([["Antes de dormir", "open"]]);
+    // Ticked anyway: it shows.
+    const ticked = buildToday({
+      medicines: [both],
+      moments,
+      doses: [],
+      checks: [{ medicineId: 9, momentId: 3, day: "2026-12-07", takenAt: at("2026-12-07T16:00:00Z") }],
+      pauses,
+      now: at("2026-12-07T20:00:00Z"),
+      tz,
+    });
+    expect(ticked.groups.map((g) => g.name)).toEqual(["Con la comida", "Antes de dormir"]);
   });
 
   it("label medicines run for their course days only", () => {

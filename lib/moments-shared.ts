@@ -28,9 +28,30 @@ export function labelHintMinutes(label: string): number | null {
   return null;
 }
 
+/** The hint as a time ("13:00"), to pre-fill the rough time of a new label. */
+export function labelHintTime(label: string): string | null {
+  const m = labelHintMinutes(label);
+  return m === null ? null : `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+}
+
+/**
+ * When a moment roughly happens, "HH:MM": its time, else the rough time the
+ * person chose for a label, else a guess from the label's words (moments made
+ * before rough times existed). Null when nothing is known.
+ */
+export function roughTime(m: Pick<Moment, "label" | "time" | "usualTime">): string | null {
+  return m.time ?? m.usualTime ?? (m.label ? labelHintTime(m.label) : null);
+}
+
 export function timeMinutes(hhmm: string): number {
   const [h, m] = hhmm.split(":").map(Number);
   return h * 60 + m;
+}
+
+/** "06:00" → "6:00" (how people say it). */
+export function clockName(hhmm: string): string {
+  const [h, mm] = hhmm.split(":");
+  return `${Number(h)}:${mm}`;
 }
 
 /** "06:00" → "6:00" (how people say it); labels as typed. */
@@ -41,11 +62,11 @@ export function momentName(m: Pick<Moment, "label" | "time">): string {
 }
 
 /** Index a new moment should be inserted at, given the current ordered list. */
-export function placementIndex(list: Pick<Moment, "label" | "time">[], key: number | null): number {
+export function placementIndex(list: Pick<Moment, "label" | "time" | "usualTime">[], key: number | null): number {
   if (key === null) return list.length;
   for (let i = 0; i < list.length; i++) {
-    const m = list[i];
-    const k = m.time ? timeMinutes(m.time) : labelHintMinutes(m.label!);
+    const rough = roughTime(list[i]);
+    const k = rough ? timeMinutes(rough) : null;
     if (k !== null && k > key) return i;
   }
   return list.length;

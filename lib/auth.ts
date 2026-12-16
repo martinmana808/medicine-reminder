@@ -2,7 +2,8 @@ import { betterAuth } from "better-auth";
 import { nextCookies } from "better-auth/next-js";
 import { getPool } from "./db";
 
-const YEAR_S = 60 * 60 * 24 * 365;
+/** The longest a browser keeps a cookie (and Better Auth refuses more). */
+const MAX_COOKIE_S = 60 * 60 * 24 * 400;
 
 export const auth = betterAuth({
   database: getPool(),
@@ -21,9 +22,10 @@ export const auth = betterAuth({
     },
   },
   session: {
-    // Nobody should get quietly signed out: sessions last a year and are
-    // extended at most once a day while the app is used.
-    expiresIn: YEAR_S,
+    // Nobody gets signed out (older people, caregivers): a session lasts 400
+    // days, the most a browser allows, and starts over once a day while the
+    // app is used. So opening Meds once a year is enough to stay in forever.
+    expiresIn: MAX_COOKIE_S,
     updateAge: 60 * 60 * 24,
     cookieCache: { enabled: true, maxAge: 5 * 60 },
   },

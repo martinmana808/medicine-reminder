@@ -1,7 +1,10 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  /* config options here */
+  experimental: {
+    // React <ViewTransition>: tab switches and list changes animate.
+    viewTransition: true,
+  },
 };
 
 export default nextConfig;

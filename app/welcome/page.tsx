@@ -16,7 +16,7 @@ export default async function WelcomePage() {
   return (
     <div className="flex min-h-[80vh] flex-col justify-center gap-10">
       <div className="space-y-4">
-        <h1 className="text-5xl font-black leading-[1.05] tracking-tighter">{t(lang, "welcome.title")}</h1>
+        <h1 className="text-4xl font-black leading-[1.05] tracking-tighter">{t(lang, "welcome.title")}</h1>
         <p className="text-lg text-ink/60">{t(lang, "welcome.body")}</p>
       </div>
       <WelcomeActions lang={lang} />

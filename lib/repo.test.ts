@@ -315,6 +315,47 @@ describe.skipIf(!TEST_DB)("dose engine (local test database)", () => {
     expect((await repo.listMoments(A)).map((x) => x.position)).toEqual([0, 1, 2, 3]);
   });
 
+  it("pausing stops reminders and drops the dose just due; resuming starts again from now", async () => {
+    const med = await every8h(); // 09:00, 17:00, 01:00 …
+    expect((await repo.sweep(at("2026-06-01T09:00:00Z"))).length).toBe(1);
+    // Paused at 09:30 (e.g. before surgery): the 09:00 dose she was told not to take goes.
+    expect(await repo.pauseMedicine(A, med.id, at("2026-06-01T09:30:00Z"))).toBe(true);
+    let m = (await repo.getMedicine(A, med.id))!;
+    expect([iso(m.pausedAt), m.nextDueAt, m.active]).toEqual(["2026-06-01T09:30:00.000Z", null, true]);
+    expect(await dosesOf(med.id)).toEqual([]);
+    // Days pass: no reminders, no doses.
+    expect((await repo.sweep(at("2026-06-01T17:00:00Z"))).length).toBe(0);
+    expect((await repo.sweep(at("2026-06-03T09:00:00Z"))).length).toBe(0);
+    expect(await dosesOf(med.id)).toEqual([]);
+    // Editing while paused keeps it paused, with no next dose.
+    await repo.updateMedicine(
+      A,
+      med.id,
+      { name: "Amoxi", type: "interval", intervalHours: 8, dailyTimes: null, startAt: at("2026-06-01T09:00:00Z"), durationDays: null },
+      at("2026-06-03T09:00:00Z"),
+    );
+    m = (await repo.getMedicine(A, med.id))!;
+    expect([m.name, m.nextDueAt, !!m.pausedAt]).toEqual(["Amoxi", null, true]);
+    // Back on at 10:00 on the 3rd: next on the plan from now, nothing caught up.
+    expect(await repo.resumeMedicine(A, med.id, at("2026-06-03T10:00:00Z"))).toBe(true);
+    m = (await repo.getMedicine(A, med.id))!;
+    expect([m.pausedAt, iso(m.nextDueAt)]).toEqual([null, "2026-06-03T17:00:00.000Z"]);
+    expect(await repo.listPauses(A, at("2026-06-01T00:00:00Z"))).toEqual([
+      { medicineId: med.id, from: at("2026-06-01T09:30:00Z"), to: at("2026-06-03T10:00:00Z") },
+    ]);
+    expect((await repo.sweep(at("2026-06-03T17:00:00Z"))).length).toBe(1);
+    // Someone else can't pause it.
+    expect(await repo.pauseMedicine(B, med.id)).toBe(false);
+    expect(await repo.medicineOwner(med.id)).toBe(A);
+  });
+
+  it("pausing hours after a dose was due keeps it as not taken", async () => {
+    const med = await every8h();
+    await repo.sweep(at("2026-06-01T09:00:00Z"));
+    await repo.pauseMedicine(A, med.id, at("2026-06-01T12:00:00Z"));
+    expect((await dosesOf(med.id)).map((d) => d.status)).toEqual(["missed"]);
+  });
+
   it("old-style daily times get time moments", async () => {
     const med = await repo.createMedicine(
       A,

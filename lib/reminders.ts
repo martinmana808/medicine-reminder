@@ -1,5 +1,6 @@
 import { beat, getSettings, lastBeat, sweep, userIdByEmail } from "./repo";
 import { sendToUser } from "./push";
+import { pruneCare, sendCareAlerts } from "./care";
 import { makeActionToken } from "./tokens";
 import { fmtTime } from "./format";
 import { t } from "./i18n";
@@ -53,10 +54,19 @@ export async function runClock(clock: Clock, now = new Date()) {
     sent += res.sent;
   }
 
-  let alerted = false;
-  if (clock === "vercel") alerted = await alertIfPrimaryStopped(now);
+  // Caregivers: medicines two hours late (sent once per caregiver and item).
+  const care = await sendCareAlerts(now).catch((err) => {
+    console.error("care alerts failed", err);
+    return 0;
+  });
 
-  return { clock, reminders: reminders.length, sent, alerted };
+  let alerted = false;
+  if (clock === "vercel") {
+    alerted = await alertIfPrimaryStopped(now);
+    await pruneCare(now).catch(() => {});
+  }
+
+  return { clock, reminders: reminders.length, sent, care, alerted };
 }
 
 /** The backup clock tells the admin once a day if the primary clock went quiet. */

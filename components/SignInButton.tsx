@@ -11,7 +11,8 @@ function GoogleG() {
   );
 }
 
-export function SignInButton({ label, errorLabel }: { label: string; errorLabel: string }) {
+/** `next`: where to go after signing in (e.g. a caregiver's code link); else the first-run screen. */
+export function SignInButton({ label, errorLabel, next = null }: { label: string; errorLabel: string; next?: string | null }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   return (
@@ -22,7 +23,7 @@ export function SignInButton({ label, errorLabel }: { label: string; errorLabel:
         onClick={async () => {
           setBusy(true);
           setError(false);
-          const res = await authClient.signIn.social({ provider: "google", callbackURL: "/welcome" });
+          const res = await authClient.signIn.social({ provider: "google", callbackURL: next ?? "/welcome" });
           if (res?.error) {
             setError(true);
             setBusy(false);

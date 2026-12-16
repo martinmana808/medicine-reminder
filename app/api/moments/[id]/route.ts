@@ -9,10 +9,13 @@ type Ctx = { params: Promise<{ id: string }> };
 const patch = z.union([
   z.object({ move: z.enum(["up", "down"]) }),
   z.object({ time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/) }),
-  z.object({ label: z.string().trim().min(1).max(60) }),
+  z.object({
+    label: z.string().trim().min(1).max(60).optional(),
+    usualTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
+  }).refine((p) => p.label || p.usualTime),
 ]);
 
-/** Move up/down, rename a label, or change a time. Returns the new ordered list. */
+/** Move up/down, rename a label or change its rough time, or change a time. Returns the new ordered list. */
 export async function PATCH(req: Request, { params }: Ctx) {
   const userId = await apiUserId(req);
   if (!userId) return Response.json({ error: "unauthorized" }, { status: 401 });

@@ -109,3 +109,56 @@ create table if not exists checks (
   taken_at timestamptz not null default now(),
   primary key (medicine_id, moment_id, day)
 );
+
+-- Label moments get a rough time ("lunch is usually around 13:00", added
+-- 2026-12-10): still no reminder, but 2 hours past it an unticked medicine
+-- shows as not taken and the person's caregivers are told.
+alter table moments add column if not exists usual_time text;
+
+-- Caregivers (added 2026-12-10). A caregiver follows a patient: sees their
+-- Today and History (read only) and gets told about takes and/or misses.
+create table if not exists care_links (
+  patient_id text not null references "user"(id) on delete cascade,
+  caregiver_id text not null references "user"(id) on delete cascade,
+  notify text not null default 'all' check (notify in ('all', 'missed', 'none')),
+  created_at timestamptz not null default now(),
+  primary key (patient_id, caregiver_id),
+  check (patient_id <> caregiver_id)
+);
+create index if not exists idx_care_caregiver on care_links (caregiver_id);
+
+-- The code a patient's phone shows: a QR (long token) and 6 digits to read
+-- out. One use, 24 hours.
+create table if not exists care_invites (
+  token text primary key,
+  code text not null unique,
+  patient_id text not null references "user"(id) on delete cascade,
+  expires_at timestamptz not null,
+  created_at timestamptz not null default now()
+);
+create index if not exists idx_care_invites_patient on care_invites (patient_id);
+
+-- Wrong codes typed, to stop guessing (10 an hour per person).
+create table if not exists care_tries (
+  user_id text not null,
+  at timestamptz not null default now()
+);
+create index if not exists idx_care_tries on care_tries (user_id, at);
+
+-- "Not taken" alerts already sent, one key per caregiver and item, so the
+-- two reminder clocks never send one twice.
+create table if not exists care_alerts (
+  key text primary key,
+  at timestamptz not null default now()
+);
+
+-- Paused medicines (e.g. stop the aspirin the week before surgery): no
+-- reminders, not on Today, nothing deleted. paused_at is the current pause;
+-- finished pauses are kept so History doesn't count those days as missed.
+alter table medicines add column if not exists paused_at timestamptz;
+create table if not exists medicine_pauses (
+  medicine_id int not null references medicines(id) on delete cascade,
+  from_at timestamptz not null,
+  to_at timestamptz not null
+);
+create index if not exists idx_medicine_pauses on medicine_pauses (medicine_id, to_at);

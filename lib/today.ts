@@ -1,6 +1,7 @@
 import { DateTime } from "luxon";
-import type { Check, Dose, Medicine, Moment } from "./types";
-import { momentName } from "./moments-shared";
+import type { Check, Dose, Medicine, Moment, Pause } from "./types";
+import { momentName, roughTime } from "./moments-shared";
+import { pausedAt } from "./pause";
 
 const DAY_MS = 86_400_000;
 
@@ -12,8 +13,17 @@ const DAY_MS = 86_400_000;
  *    missed or due come from the dose log; a slot not reached yet is
  *    "upcoming". Only a medicine's very next dose can be taken early.
  *  - Label moment: one row per medicine, ticked (taken) or open for the day.
+ *  - Either one, two hours past its (rough) time and not ticked: "late".
+ *  - A paused medicine isn't on the day at all; on the day it comes back, a
+ *    label moment whose time fell inside the pause isn't expected either.
  */
-export type RowState = "taken" | "due" | "upcoming" | "missed" | "open";
+export type RowState = "taken" | "due" | "late" | "upcoming" | "missed" | "open";
+
+/**
+ * Two hours past a dose's time (a label moment's rough time) with no tick, it
+ * shows as not taken ("late": it can still be ticked) and caregivers are told.
+ */
+export const NOT_TAKEN_AFTER_MS = 2 * 60 * 60_000;
 
 export interface TodayRow {
   key: string;
@@ -30,7 +40,7 @@ export interface TodayRow {
   canUndo: boolean;
 }
 
-export type GroupState = "done" | "now" | "later" | "open" | "past";
+export type GroupState = "done" | "now" | "late" | "later" | "open" | "past";
 
 export interface TodayGroup {
   momentId: number;
@@ -38,6 +48,12 @@ export interface TodayGroup {
   timed: boolean;
   rows: TodayRow[];
   state: GroupState;
+}
+
+/** That day at "HH:MM" (the day's start in the person's zone). */
+export function atClock(dayStart: DateTime, hhmm: string): Date {
+  const [h, mi] = hhmm.split(":").map(Number);
+  return dayStart.set({ hour: h, minute: mi, second: 0, millisecond: 0 }).toJSDate();
 }
 
 export function dayBounds(now: Date, tz: string): { day: string; start: Date; end: Date } {
@@ -59,6 +75,7 @@ function groupState(g: Omit<TodayGroup, "state">): GroupState {
   const s = g.rows.map((r) => r.state);
   if (s.every((x) => x === "taken")) return "done";
   if (s.includes("due")) return "now";
+  if (s.includes("late")) return "late";
   if (g.timed && s.every((x) => x === "upcoming" || x === "taken")) return "later";
   if (s.includes("open")) return "open";
   return "past";
@@ -69,13 +86,15 @@ export function buildToday(input: {
   moments: Moment[];
   doses: Dose[]; // today's dose slots
   checks: Check[]; // today's ticks
+  /** Finished pauses (to know what wasn't expected on the day it came back). */
+  pauses?: Pause[];
   now: Date;
   tz: string;
 }): { day: string; groups: TodayGroup[] } {
-  const { medicines, moments, doses, checks, now, tz } = input;
+  const { medicines, moments, doses, checks, now, tz, pauses = [] } = input;
   const { day, start } = dayBounds(now, tz);
   const startDt = DateTime.fromJSDate(start).setZone(tz);
-  const daily = medicines.filter((m) => m.type === "daily").sort((a, b) => a.id - b.id);
+  const daily = medicines.filter((m) => m.type === "daily" && !m.pausedAt).sort((a, b) => a.id - b.id);
 
   const groups: TodayGroup[] = [];
   for (const mo of moments) {
@@ -84,8 +103,7 @@ export function buildToday(input: {
       if (!med.momentIds?.includes(mo.id)) continue;
 
       if (mo.time) {
-        const [h, mi] = mo.time.split(":").map(Number);
-        const slot = startDt.set({ hour: h, minute: mi, second: 0, millisecond: 0 }).toJSDate();
+        const slot = atClock(startDt, mo.time);
         const dose = doses.find((d) => d.medicineId === med.id && d.scheduledAt.getTime() === slot.getTime());
         let state: RowState;
         let canTake = false;
@@ -100,6 +118,7 @@ export function buildToday(input: {
           state = isNext && slot.getTime() <= now.getTime() ? "due" : "upcoming";
           canTake = isNext;
         }
+        if (state === "due" && now.getTime() - slot.getTime() >= NOT_TAKEN_AFTER_MS) state = "late";
         rows.push({
           key: `s-${med.id}-${slot.getTime()}`,
           medicineId: med.id,
@@ -117,6 +136,9 @@ export function buildToday(input: {
       } else {
         const check = checks.find((c) => c.medicineId === med.id && c.momentId === mo.id && c.day === day);
         if (!check && !(med.active && runsOnDay(med, day, tz))) continue;
+        const rough = roughTime(mo);
+        if (!check && pausedAt(med, pauses, atClock(startDt, rough ?? "12:00"))) continue;
+        const late = !check && rough !== null && now.getTime() - atClock(startDt, rough).getTime() >= NOT_TAKEN_AFTER_MS;
         rows.push({
           key: `c-${med.id}-${mo.id}`,
           medicineId: med.id,
@@ -125,7 +147,7 @@ export function buildToday(input: {
           kind: "check",
           slotIso: null,
           day,
-          state: check ? "taken" : "open",
+          state: check ? "taken" : late ? "late" : "open",
           takenAt: check?.takenAt ?? null,
           doseId: null,
           canTake: !check,

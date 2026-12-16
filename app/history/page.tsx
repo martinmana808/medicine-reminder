@@ -1,15 +1,19 @@
 import { redirect } from "next/navigation";
 import { DateTime } from "luxon";
 import { requireUser } from "@/lib/session";
-import { listChecks, listHistory, listMedicines, listMoments } from "@/lib/repo";
+import { listChecks, listHistory, listMedicines, listMoments, listPauses } from "@/lib/repo";
 import { dayKey, fmtDay, fmtTime } from "@/lib/format";
 import { t } from "@/lib/i18n";
-import { momentName } from "@/lib/moments-shared";
-import { runsOnDay } from "@/lib/today";
+import { momentName, roughTime } from "@/lib/moments-shared";
+import { atClock, runsOnDay } from "@/lib/today";
+import { pausedAt } from "@/lib/pause";
 import { HistoryRow } from "@/components/HistoryRow";
 import { HistoryCheckRow } from "@/components/HistoryCheckRow";
 import { HistoryHint } from "@/components/HistoryHint";
 import type { DoseWithMedicine } from "@/lib/types";
+import { ViewTransition } from "react";
+import { PersonSwitch } from "@/components/PersonSwitch";
+import { resolveView } from "@/lib/view";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "History" };
@@ -29,17 +33,22 @@ type LabelItem = {
 export default async function HistoryPage() {
   const user = await requireUser();
   if (!user.onboarded) redirect("/welcome");
-  const { language: lang, timezone: tz } = user;
+  const lang = user.language;
+  // A caregiver may be looking at someone else's history (read only).
+  const view = await resolveView(user);
+  const { userId: owner, timezone: tz, other } = view;
+  const readOnly = !!other;
   const now = new Date();
   const today = DateTime.fromJSDate(now).setZone(tz).startOf("day");
   const fromDay = today.minus({ days: LABEL_DAYS - 1 }).toFormat("yyyy-MM-dd");
   const todayKey = today.toFormat("yyyy-MM-dd");
 
-  const [all, meds, moments, checks] = await Promise.all([
-    listHistory(user.id, 300),
-    listMedicines(user.id),
-    listMoments(user.id),
-    listChecks(user.id, fromDay, todayKey),
+  const [all, meds, moments, checks, pauses] = await Promise.all([
+    listHistory(owner, 300),
+    listMedicines(owner),
+    listMoments(owner),
+    listChecks(owner, fromDay, todayKey),
+    listPauses(owner, today.minus({ days: LABEL_DAYS }).toJSDate()),
   ]);
   const doses = all.filter((d) => d.scheduledAt.getTime() <= now.getTime() || d.status === "taken");
 
@@ -55,7 +64,8 @@ export default async function HistoryPage() {
   };
   for (const d of doses) dayOf(dayKey(d.scheduledAt, tz), d.scheduledAt).items.push(d);
 
-  // Label moments: a line per medicine and day, ticked or "not marked".
+  // Label moments: a line per medicine and day, ticked or "not marked"
+  // (not while the medicine was paused: nothing was expected then).
   const labelMoments = moments.filter((m) => m.label);
   for (let i = 0; i < LABEL_DAYS; i++) {
     const dt = today.minus({ days: i });
@@ -65,6 +75,7 @@ export default async function HistoryPage() {
         if (med.type !== "daily" || !med.momentIds?.includes(mo.id)) continue;
         const check = checks.find((c) => c.medicineId === med.id && c.momentId === mo.id && c.day === key);
         if (!check && (key === todayKey || !runsOnDay(med, key, tz))) continue;
+        if (!check && pausedAt(med, pauses, atClock(dt, roughTime(mo) ?? "12:00"))) continue;
         const sameDay = check && dayKey(check.takenAt, tz) === key;
         dayOf(key, dt.toJSDate()).labels.push({
           medicineId: med.id,
@@ -81,12 +92,21 @@ export default async function HistoryPage() {
 
   return (
     <div className="space-y-10">
-      <h1 className="text-5xl font-black tracking-tighter">{t(lang, "history.title")}</h1>
+      {view.patients.length > 0 && (
+        <PersonSwitch
+          people={[{ id: "me", name: t(lang, "care.me") }, ...view.patients.map((p) => ({ id: p.id, name: p.name }))]}
+          current={other?.id ?? "me"}
+        />
+      )}
+      <h1 className="text-4xl font-black tracking-tighter">
+        {other ? t(lang, "care.historyOf", { name: other.name }) : t(lang, "history.title")}
+      </h1>
       {list.length === 0 ? (
         <p className="text-lg text-ink/60">{t(lang, "history.empty")}</p>
       ) : (
-        <>
-          <HistoryHint text={t(lang, "history.hint")} />
+        <ViewTransition key={owner} enter="item-in" exit="item-out">
+        <div className="space-y-10">
+          {!readOnly && <HistoryHint text={t(lang, "history.hint")} />}
           {list.map((day) => (
             <section key={day.key} className="space-y-1">
               <p className="label">{day.label}</p>
@@ -102,15 +122,17 @@ export default async function HistoryPage() {
                     takenTime={d.takenAt ? fmtTime(d.takenAt, tz, lang) : null}
                     timeEntered={d.timeEntered}
                     lang={lang}
+                    readOnly={readOnly}
                   />
                 ))}
                 {day.labels.map((l) => (
-                  <HistoryCheckRow key={`${l.medicineId}-${l.momentId}`} {...l} day={day.key} lang={lang} />
+                  <HistoryCheckRow key={`${l.medicineId}-${l.momentId}`} {...l} day={day.key} lang={lang} readOnly={readOnly} />
                 ))}
               </ul>
             </section>
           ))}
-        </>
+        </div>
+        </ViewTransition>
       )}
     </div>
   );

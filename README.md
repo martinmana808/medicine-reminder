@@ -11,14 +11,54 @@ it?" and "when's the next one?". English and Spanish. Free to host and run.
 ## Moments of the day
 
 Each person has an ordered list of moments: clock times (`6:00`, with
-reminders) and labels with no time (`Con la comida`, `Antes de dormir`: a tick
-on Today, no reminder). Daily medicines are attached to moments; Today shows
+reminders) and labels with no exact time (`Con la comida`, `Antes de dormir`: a
+tick on Today, no reminder, but a rough time such as 13:00). Daily medicines are attached to moments; Today shows
 the day moment by moment, the current one outlined, with "Taken" per medicine
 and "I took them all". Moments are managed in Settings (move up/down, change a
 time — every medicine at that time moves — rename, delete if unused).
 
 One reminder per dose time lists every medicine due then; if nothing is
-marked, it repeats after 15 and 30 minutes, then stops.
+marked, it repeats after 15 and 30 minutes, then stops. Two hours past a dose's
+time (a label's rough time) with no tick, it shows as **not taken**; it can
+still be ticked.
+
+## Caregivers
+
+Anyone can look after someone else. The person's phone shows a code in
+Settings → Caregivers: a QR and 6 numbers (one use, 24 hours). The caregiver
+taps **I'm a caregiver** (on an empty Today, or in Settings) and scans it with
+the camera inside Meds, or types the 6 numbers if they're apart. From then on:
+
+- Today, History and Medicines get a switch at the top (`Me · Rosa`). Today
+  and History show that person's day read-only (only she ticks her doses).
+  Someone with no medicines of their own sees the person they look after
+  straight away.
+- On Medicines the caregiver can add, change, pause and delete that person's
+  medicines (and add a time or moment for her while adding one). The API
+  checks the link on every change (`canManage` / `ownerFor` in `lib/care.ts`).
+- The caregiver chooses what they're told about each person: **taken and not
+  taken** (one notification per medicine taken, one per moment not taken),
+  **only not taken**, or **nothing**. "Not taken" goes out two hours late, once,
+  from the reminder clocks.
+- Either side can end it in Settings. A person can have several caregivers and
+  a caregiver can look after several people.
+
+Code: `lib/care.ts`, `lib/view.ts`, `app/care`, `app/api/care`.
+
+Sign-ins last 400 days (the most a browser keeps a cookie) and renew every day
+the app is opened, so nobody gets signed out.
+
+## Pausing a medicine
+
+A medicine can be paused without deleting it (e.g. no aspirin the week before
+surgery): Medicines → the medicine → **Pause**. While paused it sends no
+reminders, isn't on Today (a quiet "Paused: …" line is), and caregivers aren't
+told about it. A dose that came due in the last two hours is dropped (she was
+told not to take it). **Turn back on** (on the list or the medicine's page)
+starts the plan again from now; the paused days aren't caught up and don't show
+as not taken in History. `medicines.paused_at` is the current pause;
+`medicine_pauses` keeps finished ones. Logic: `pauseMedicine` /
+`resumeMedicine` in `lib/repo.ts`, `pausedAt` in `lib/pause.ts`.
 
 ## Dose rules
 
@@ -31,11 +71,6 @@ marked, it repeats after 15 and 30 minutes, then stops.
 - After a gap (clock down), one reminder for the latest slot, no backlog.
 
 All of this lives in `lib/schedule.ts` (pure, unit-tested) and `lib/repo.ts`.
-
-## Later (decided, not built)
-
-- **Caregiver alert:** a family member links with a short code and gets a
-  notification on their phone when a dose is missed (read-only access).
 
 ## Stack
 

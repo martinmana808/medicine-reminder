@@ -5,6 +5,7 @@ import { useState } from "react";
 import { submitAction } from "@/lib/outbox";
 import { toast } from "@/lib/toast";
 import { t, type Lang } from "@/lib/i18n";
+import { Reveal } from "@/components/Reveal";
 
 function nowHHMM(): string {
   const d = new Date();
@@ -59,54 +60,55 @@ export function TakeButtons({
     }
   }
 
-  if (picking) {
-    const titleId = `when-${medicineId}`;
-    return (
-      <div className="space-y-4 rounded-3xl bg-ink/6 p-5" role="group" aria-labelledby={titleId}>
-        <p id={titleId} className="text-xl font-bold leading-snug">
-          {t(lang, "action.whenTitle", { name })}
-        </p>
-        <input
-          type="time"
-          value={when}
-          onChange={(e) => setWhen(e.target.value)}
-          className="field tabular !bg-bg text-center !text-3xl font-bold !py-4"
-          aria-labelledby={titleId}
-        />
-        <div className="flex gap-2">
+  const titleId = `when-${medicineId}`;
+  return (
+    <div>
+      <Reveal show={!picking}>
+        <div className={primary ? "space-y-2" : "flex flex-wrap items-center gap-x-4 gap-y-2"}>
           <button
-            className="pill pill-solid flex-1 !py-4 !text-lg"
-            disabled={busy || !when}
-            onClick={() => take(timeToDate(when), true)}
+            className={`pill ${primary ? "pill-solid w-full !py-4 !text-lg" : "pill-quiet !px-6"}`}
+            disabled={busy}
+            onClick={() => take(new Date(), false)}
           >
-            {t(lang, "common.save")}
+            {t(lang, "action.taken")}
           </button>
-          <button className="pill flex-1 !py-4 !text-lg text-ink/60" onClick={() => setPicking(false)}>
-            {t(lang, "common.cancel")}
+          <button
+            className={`block py-2 font-semibold text-ink/60 underline underline-offset-4 ${primary ? "mx-auto" : ""}`}
+            onClick={() => {
+              setWhen(nowHHMM());
+              setPicking(true);
+            }}
+          >
+            {t(lang, "action.takenAt")}
           </button>
         </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className={primary ? "space-y-3" : "flex flex-wrap items-center gap-x-4 gap-y-2"}>
-      <button
-        className={`pill ${primary ? "pill-solid w-full !py-5 !text-xl" : "pill-soft !py-3 !px-6 !text-base"}`}
-        disabled={busy}
-        onClick={() => take(new Date(), false)}
-      >
-        {t(lang, "action.taken")}
-      </button>
-      <button
-        className={`block py-2 font-semibold text-ink/60 underline underline-offset-4 ${primary ? "mx-auto" : ""}`}
-        onClick={() => {
-          setWhen(nowHHMM());
-          setPicking(true);
-        }}
-      >
-        {t(lang, "action.takenAt")}
-      </button>
+      </Reveal>
+      <Reveal show={picking}>
+        <div className="space-y-3 rounded-3xl bg-ink/6 p-4" role="group" aria-labelledby={titleId}>
+          <p id={titleId} className="text-lg font-bold leading-snug">
+            {t(lang, "action.whenTitle", { name })}
+          </p>
+          <input
+            type="time"
+            value={when}
+            onChange={(e) => setWhen(e.target.value)}
+            className="field tabular text-center !text-2xl font-bold"
+            aria-labelledby={titleId}
+          />
+          <div className="flex gap-2">
+            <button
+              className="pill pill-solid flex-1"
+              disabled={busy || !when}
+              onClick={() => take(timeToDate(when), true)}
+            >
+              {t(lang, "common.save")}
+            </button>
+            <button className="pill flex-1 text-ink/60" onClick={() => setPicking(false)}>
+              {t(lang, "common.cancel")}
+            </button>
+          </div>
+        </div>
+      </Reveal>
     </div>
   );
 }

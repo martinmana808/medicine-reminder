@@ -1,10 +1,12 @@
 @import "tailwindcss";
 
-/* Martin's app standards: exactly two colours. Every grey is the ink at a
-   lower opacity. Change these two values to re-skin the whole app. */
+/* Martin's app standards: two colours. Every grey is the ink at a lower
+   opacity. Change these values to re-skin the whole app. White is allowed as a
+   surface (cards, fields, chips) on top of the background. */
 :root {
   --ink: #1d2623;
   --bg: #d9fed2;
+  --surface: #ffffff;
   /* Status colours, used small and only where they carry meaning. */
   --alert: #c0281f;
 }
@@ -12,6 +14,7 @@
 @theme inline {
   --color-ink: var(--ink);
   --color-bg: var(--bg);
+  --color-surface: var(--surface);
   --color-alert: var(--alert);
   --font-sans: var(--font-inter), Helvetica, Arial, sans-serif;
 }
@@ -19,8 +22,8 @@
 html {
   color-scheme: light;
   background: var(--bg);
-  /* Bigger everything: the main users are older people. All sizes are rem. */
-  font-size: 18px;
+  /* No pinch or double-tap zoom (app standards); scrolling still works. */
+  touch-action: pan-x pan-y;
 }
 
 body {
@@ -54,7 +57,10 @@ body {
   font-size: 0.9375rem;
   line-height: 1.25rem;
   min-height: 2.75rem;
-  transition: opacity 120ms;
+  transition:
+    opacity 120ms,
+    background-color 200ms,
+    color 200ms;
 }
 .pill:disabled {
   opacity: 0.35;
@@ -63,19 +69,24 @@ body {
   background: var(--ink);
   color: var(--bg);
 }
+/* Inactive: white on the background; on a white card use .pill-quiet. */
 .pill-soft {
+  background: var(--surface);
+  color: var(--ink);
+}
+.pill-quiet {
   background: color-mix(in oklab, var(--ink) 6%, transparent);
   color: var(--ink);
 }
 .pill-alert {
-  background: color-mix(in oklab, var(--ink) 6%, transparent);
+  background: var(--surface);
   color: var(--alert);
 }
 
 .field {
   width: 100%;
   border-radius: 9999px;
-  background: color-mix(in oklab, var(--ink) 6%, transparent);
+  background: var(--surface);
   padding: 0.75rem 1.125rem;
   font-size: 1rem;
   color: var(--ink);
@@ -105,4 +116,118 @@ input::-webkit-date-and-time-value {
 }
 input.text-center::-webkit-date-and-time-value {
   text-align: center;
+}
+
+/* ── Motion ────────────────────────────────────────────────────────────────
+   Standard: nothing appears, disappears or moves without a transition.
+   - <Reveal> (below) opens and closes panels: height and opacity together,
+     so what's underneath slides instead of jumping.
+   - React <ViewTransition> animates bigger changes: switching tabs, a moment
+     folding when it's done, items arriving, leaving or changing order. */
+:root {
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --t-move: 280ms;
+  --t-fade: 180ms;
+}
+
+.reveal {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    grid-template-rows var(--t-move) var(--ease),
+    opacity var(--t-fade) var(--ease),
+    visibility 0s var(--t-move),
+    margin var(--t-move) var(--ease);
+}
+/* Closed: no gap either (space-y margins), so nothing is left behind. */
+.reveal:not([data-open="true"]) {
+  margin-block: 0 !important;
+}
+.reveal[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  visibility: visible;
+  transition:
+    grid-template-rows var(--t-move) var(--ease),
+    opacity var(--t-fade) var(--ease) 60ms,
+    visibility 0s,
+    margin var(--t-move) var(--ease);
+}
+.reveal > * {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Taps keep working while a view transition plays. */
+::view-transition {
+  pointer-events: none;
+}
+::view-transition-group(*) {
+  animation-duration: var(--t-move);
+  animation-timing-function: var(--ease);
+}
+::view-transition-old(*),
+::view-transition-new(*) {
+  animation-duration: var(--t-fade);
+}
+/* Switching tabs: the old page fades out quickly, the new one rises in. */
+::view-transition-old(.page-out) {
+  animation: var(--t-fade) var(--ease) both motion-fade reverse;
+}
+::view-transition-new(.page-in) {
+  animation: 240ms var(--ease) 60ms both motion-rise;
+}
+/* Something new arriving in a list, or leaving it. */
+::view-transition-new(.item-in) {
+  animation: 240ms var(--ease) 80ms both motion-rise;
+}
+::view-transition-old(.item-out) {
+  animation: var(--t-fade) var(--ease) both motion-fade reverse;
+}
+/* The tab bar never moves; only its active icon fades across. */
+::view-transition-group(tabbar) {
+  animation: none;
+  z-index: 50;
+}
+
+@keyframes motion-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes motion-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.toast-in {
+  animation: 240ms var(--ease) both motion-rise;
+}
+.toast-out {
+  animation: var(--t-fade) var(--ease) both motion-fade reverse;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reveal,
+  .reveal[data-open="true"] {
+    transition-duration: 0s;
+    transition-delay: 0s;
+  }
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation-duration: 0s !important;
+    animation-delay: 0s !important;
+  }
 }

@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { submitAction } from "@/lib/outbox";
+import { Reveal } from "@/components/Reveal";
 import { toast } from "@/lib/toast";
 import { t, type Lang } from "@/lib/i18n";
 
@@ -29,6 +30,8 @@ export type HistoryRowProps = {
   takenTime: string | null; // "10:05"
   timeEntered: boolean;
   lang: Lang;
+  /** A caregiver looking at someone else's history: no changes. */
+  readOnly?: boolean;
 };
 
 /** One log entry. Tap to change it: mark taken (now / at a time), not taken, delete. */
@@ -63,9 +66,9 @@ export function HistoryRow(p: HistoryRowProps) {
   return (
     <li className="border-b border-ink/12 last:border-b-0">
       <button
-        className="flex w-full items-center justify-between gap-4 py-4 text-left"
-        onClick={() => setOpen(!open)}
-        aria-expanded={open}
+        className={`flex w-full items-center justify-between gap-4 py-4 text-left ${p.readOnly ? "cursor-default" : ""}`}
+        onClick={p.readOnly ? undefined : () => setOpen(!open)}
+        aria-expanded={p.readOnly ? undefined : open}
       >
         <div>
           <p className="font-semibold">{p.medicineName}</p>
@@ -76,7 +79,7 @@ export function HistoryRow(p: HistoryRowProps) {
         </p>
       </button>
 
-      {open && !picking && (
+      <Reveal show={open && !picking}>
         <div className="flex flex-wrap gap-2 pb-4">
           {p.status !== "taken" && (
             <button className="pill pill-solid" disabled={busy} onClick={() => act({ kind: "markDose", doseId: p.doseId, at: null })}>
@@ -101,9 +104,9 @@ export function HistoryRow(p: HistoryRowProps) {
             {t(lang, "history.delete")}
           </button>
         </div>
-      )}
+      </Reveal>
 
-      {open && picking && (
+      <Reveal show={open && picking}>
         <div className="flex flex-wrap items-center gap-2 pb-4">
           <input
             type="time"
@@ -123,7 +126,7 @@ export function HistoryRow(p: HistoryRowProps) {
             {t(lang, "common.cancel")}
           </button>
         </div>
-      )}
+      </Reveal>
     </li>
   );
 }

@@ -5,6 +5,7 @@ import { useState } from "react";
 import { submitAction } from "@/lib/outbox";
 import { toast } from "@/lib/toast";
 import { t, type Lang } from "@/lib/i18n";
+import { Reveal } from "@/components/Reveal";
 
 /** A label moment ("With lunch") on a past day: ticked or not. Tap to correct it. */
 export function HistoryCheckRow(p: {
@@ -16,6 +17,8 @@ export function HistoryCheckRow(p: {
   taken: boolean;
   takenTime: string | null;
   lang: Lang;
+  /** A caregiver looking at someone else's history: no changes. */
+  readOnly?: boolean;
 }) {
   const { lang } = p;
   const router = useRouter();
@@ -35,12 +38,16 @@ export function HistoryCheckRow(p: {
 
   return (
     <li className="border-b border-ink/12 last:border-b-0">
-      <button className="flex w-full items-center justify-between gap-4 py-4 text-left" onClick={() => setOpen(!open)} aria-expanded={open}>
+      <button
+        className={`flex w-full items-center justify-between gap-4 py-4 text-left ${p.readOnly ? "cursor-default" : ""}`}
+        onClick={p.readOnly ? undefined : () => setOpen(!open)}
+        aria-expanded={p.readOnly ? undefined : open}
+      >
         <div>
-          <p className="text-lg font-semibold">{p.medicineName}</p>
-          <p className="text-ink/60">{p.momentName}</p>
+          <p className="font-semibold">{p.medicineName}</p>
+          <p className="text-sm text-ink/60">{p.momentName}</p>
         </div>
-        <p className={`tabular font-semibold ${p.taken ? "text-ink" : "text-alert"}`}>
+        <p className={`tabular text-sm font-semibold ${p.taken ? "text-ink" : "text-alert"}`}>
           {p.taken
             ? p.takenTime
               ? t(lang, "history.takenAt", { time: p.takenTime })
@@ -48,19 +55,19 @@ export function HistoryCheckRow(p: {
             : t(lang, "history.notMarked")}
         </p>
       </button>
-      {open && (
+      <Reveal show={open}>
         <div className="flex flex-wrap gap-2 pb-4">
           {p.taken ? (
-            <button className="pill pill-soft !py-3 !text-lg" disabled={busy} onClick={() => act("uncheck")}>
+            <button className="pill pill-soft" disabled={busy} onClick={() => act("uncheck")}>
               {t(lang, "history.notTaken")}
             </button>
           ) : (
-            <button className="pill pill-solid !py-3 !text-lg" disabled={busy} onClick={() => act("check")}>
+            <button className="pill pill-solid" disabled={busy} onClick={() => act("check")}>
               {t(lang, "history.markTaken")}
             </button>
           )}
         </div>
-      )}
+      </Reveal>
     </li>
   );
 }

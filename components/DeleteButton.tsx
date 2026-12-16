@@ -16,7 +16,7 @@ export function DeleteButton({ medicineId, name, lang }: { medicineId: number; n
       alert(t(lang, "result.error"));
       return;
     }
-    router.push("/");
+    router.push("/medicines");
     router.refresh();
   }
   return (

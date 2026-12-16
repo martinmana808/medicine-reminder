@@ -2,8 +2,10 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { Reveal, useLast } from "@/components/Reveal";
 import { t, type Lang } from "@/lib/i18n";
-import { MOMENT_SUGGESTIONS, momentName } from "@/lib/moments-shared";
+import { momentName } from "@/lib/moments-shared";
+import { LabelMomentPanel } from "@/components/LabelMomentPanel";
 import type { Moment } from "@/lib/types";
 
 type Type = "interval" | "daily";
@@ -43,7 +45,7 @@ function Chip({
       type="button"
       aria-pressed={on}
       onClick={onClick}
-      className={`pill !px-5 !py-3 !text-lg ${wide ? "flex-1" : ""} ${on ? "pill-solid" : "pill-soft"}`}
+      className={`pill !px-4 ${wide ? "flex-1" : ""} ${on ? "pill-solid" : "pill-soft"}`}
     >
       {children}
     </button>
@@ -53,7 +55,7 @@ function Chip({
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <div className="space-y-3">
-      <p className="text-xl font-bold">{title}</p>
+      <p className="text-lg font-bold">{title}</p>
       {children}
     </div>
   );
@@ -62,15 +64,18 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 /**
  * Add / edit a medicine by tapping, not typing: every day at chosen moments
  * (6:00, "With lunch", …) or every few hours; for some days or always.
+ * `owner`: a caregiver adding for the person they look after.
  */
 export function MedicineForm({
   initial,
   moments: initialMoments,
   lang,
+  owner,
 }: {
   initial?: MedicineFormInitial;
   moments: Moment[];
   lang: Lang;
+  owner?: string;
 }) {
   const router = useRouter();
   const isEdit = !!initial;
@@ -81,7 +86,6 @@ export function MedicineForm({
   const [picked, setPicked] = useState<number[]>(initial?.momentIds ?? []);
   const [adding, setAdding] = useState<null | "time" | "label">(null);
   const [newTime, setNewTime] = useState("08:00");
-  const [newLabel, setNewLabel] = useState("");
 
   const initHours = initial?.intervalHours ?? 8;
   const [hours, setHours] = useState<number | "other">(HOURS.includes(initHours) ? initHours : "other");
@@ -111,24 +115,24 @@ export function MedicineForm({
   const intervalHours = hours === "other" ? Number(otherHours) : hours;
   const durationDays = days === "always" ? null : days === "other" ? Number(otherDays) : days;
   const pickedNames = moments.filter((m) => picked.includes(m.id)).map(momentName);
-  const usedLabels = new Set(moments.map((m) => m.label?.toLowerCase()).filter(Boolean));
+  const usedLabels = new Set(moments.flatMap((m) => (m.label ? [m.label.toLowerCase()] : [])));
 
-  async function addMoment(body: { time: string } | { label: string }) {
+  async function addMoment(body: { time: string } | { label: string; usualTime: string }): Promise<boolean> {
     setError(null);
     const res = await fetch("/api/moments", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
+      body: JSON.stringify({ ...body, owner }),
     }).catch(() => null);
     if (!res?.ok) {
       setError(t(lang, res ? "form.error" : "form.offline"));
-      return;
+      return false;
     }
     const out = (await res.json()) as { moment: Moment; moments: Moment[] };
     setMoments(out.moments);
     setPicked((p) => (p.includes(out.moment.id) ? p : [...p, out.moment.id]));
     setAdding(null);
-    setNewLabel("");
+    return true;
   }
 
   async function submit(e: React.FormEvent) {
@@ -159,6 +163,7 @@ export function MedicineForm({
       dailyTimes: null,
       startAt: start.toISOString(),
       durationDays,
+      owner,
     };
     const res = await fetch(isEdit ? `/api/medicines/${initial!.id}` : "/api/medicines", {
       method: isEdit ? "PUT" : "POST",
@@ -168,7 +173,7 @@ export function MedicineForm({
     setSaving(false);
     if (!res) return setError(t(lang, "form.offline"));
     if (!res.ok) return setError(t(lang, "form.error"));
-    router.push("/");
+    router.push("/medicines");
     router.refresh();
   }
 
@@ -192,16 +197,18 @@ export function MedicineForm({
               }),
           howLong,
         });
+  const shownSummary = useLast(summary);
+  const shownError = useLast(error);
 
   return (
-    <form onSubmit={submit} className="space-y-10">
-      <div className="space-y-3">
-        <label className="block text-xl font-bold" htmlFor="name">
+    <form onSubmit={submit} className="space-y-8">
+      <div className="space-y-2">
+        <label className="block text-lg font-bold" htmlFor="name">
           {t(lang, "form.name")}
         </label>
         <input
           id="name"
-          className="field !py-4 !text-xl"
+          className="field !py-3.5"
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder={t(lang, "form.namePlaceholder")}
@@ -221,7 +228,7 @@ export function MedicineForm({
         </div>
       </Section>
 
-      {type === "daily" ? (
+      <Reveal show={type === "daily"}>
         <Section title={t(lang, "form.times")}>
           <p className="text-ink/60">{t(lang, "form.pickMoments")}</p>
           <div className="flex flex-wrap gap-2">
@@ -242,123 +249,98 @@ export function MedicineForm({
             })}
           </div>
 
-          {adding === null && (
-            <div className="flex flex-wrap gap-x-6 gap-y-2 pt-1">
-              <button type="button" className="py-2 text-lg font-semibold underline underline-offset-4" onClick={() => setAdding("time")}>
+          <Reveal show={adding === null}>
+            <div className="flex flex-wrap gap-x-6 gap-y-1">
+              <button type="button" className="py-2 font-semibold underline underline-offset-4" onClick={() => setAdding("time")}>
                 {t(lang, "form.addTime")}
               </button>
-              <button type="button" className="py-2 text-lg font-semibold underline underline-offset-4" onClick={() => setAdding("label")}>
+              <button type="button" className="py-2 font-semibold underline underline-offset-4" onClick={() => setAdding("label")}>
                 {t(lang, "form.addMoment")}
               </button>
             </div>
-          )}
+          </Reveal>
 
-          {adding === "time" && (
-            <div className="space-y-3 rounded-3xl bg-ink/6 p-5">
+          <Reveal show={adding === "time"}>
+            <div className="space-y-3 rounded-3xl bg-surface p-4">
               <input
                 type="time"
-                className="field tabular !bg-bg text-center !text-3xl font-bold !py-4"
+                className="field tabular !bg-ink/6 text-center !text-2xl font-bold"
                 value={newTime}
                 onChange={(e) => setNewTime(e.target.value)}
                 aria-label={t(lang, "form.addTime")}
               />
               <div className="flex gap-2">
-                <button type="button" className="pill pill-solid flex-1 !py-4 !text-lg" disabled={!newTime} onClick={() => addMoment({ time: newTime })}>
+                <button type="button" className="pill pill-solid flex-1" disabled={!newTime} onClick={() => addMoment({ time: newTime })}>
                   {t(lang, "form.addIt")}
                 </button>
-                <button type="button" className="pill flex-1 !py-4 !text-lg text-ink/60" onClick={() => setAdding(null)}>
+                <button type="button" className="pill flex-1 text-ink/60" onClick={() => setAdding(null)}>
                   {t(lang, "common.cancel")}
                 </button>
               </div>
             </div>
-          )}
+          </Reveal>
 
-          {adding === "label" && (
-            <div className="space-y-3 rounded-3xl bg-ink/6 p-5">
-              <div className="flex flex-wrap gap-2">
-                {MOMENT_SUGGESTIONS[lang]
-                  .filter((s) => !usedLabels.has(s.toLowerCase()))
-                  .map((s) => (
-                    <button key={s} type="button" className="pill pill-soft !bg-bg !px-5 !py-3 !text-lg" onClick={() => addMoment({ label: s })}>
-                      {s}
-                    </button>
-                  ))}
-              </div>
-              <input
-                className="field !bg-bg !py-4 !text-lg"
-                value={newLabel}
-                onChange={(e) => setNewLabel(e.target.value)}
-                placeholder={t(lang, "form.momentPlaceholder")}
-                aria-label={t(lang, "form.addMoment")}
-              />
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  className="pill pill-solid flex-1 !py-4 !text-lg"
-                  disabled={!newLabel.trim()}
-                  onClick={() => addMoment({ label: newLabel.trim() })}
-                >
-                  {t(lang, "form.addIt")}
-                </button>
-                <button type="button" className="pill flex-1 !py-4 !text-lg text-ink/60" onClick={() => setAdding(null)}>
-                  {t(lang, "common.cancel")}
-                </button>
-              </div>
-            </div>
-          )}
+          <Reveal show={adding === "label"}>
+            <LabelMomentPanel
+              lang={lang}
+              usedLabels={usedLabels}
+              onAdd={(label, usualTime) => addMoment({ label, usualTime })}
+              onCancel={() => setAdding(null)}
+            />
+          </Reveal>
         </Section>
-      ) : (
-        <>
-          <Section title={t(lang, "form.hours")}>
-            <div className="flex flex-wrap gap-2">
-              {HOURS.map((h) => (
-                <Chip key={h} on={hours === h} onClick={() => setHours(h)}>
-                  <span className="tabular">{t(lang, "form.hoursChip", { h })}</span>
-                </Chip>
-              ))}
-              <Chip on={hours === "other"} onClick={() => setHours("other")}>
-                {t(lang, "form.other")}
-              </Chip>
-            </div>
-            {hours === "other" && (
-              <input
-                className="field tabular !w-40 !py-4 !text-xl"
-                type="number"
-                inputMode="decimal"
-                min="0.5"
-                max="168"
-                step="0.5"
-                value={otherHours}
-                onChange={(e) => setOtherHours(e.target.value)}
-                aria-label={t(lang, "form.hours")}
-                required
-              />
-            )}
-          </Section>
+      </Reveal>
 
-          <Section title={t(lang, "form.firstDose")}>
-            <div className="flex gap-2">
-              <Chip wide on={startNow} onClick={() => setStartNow(true)}>
-                {t(lang, "form.now")}
+      <Reveal show={type === "interval"} className="space-y-8">
+        <Section title={t(lang, "form.hours")}>
+          <div className="flex flex-wrap gap-2">
+            {HOURS.map((h) => (
+              <Chip key={h} on={hours === h} onClick={() => setHours(h)}>
+                <span className="tabular">{t(lang, "form.hoursChip", { h })}</span>
               </Chip>
-              <Chip wide on={!startNow} onClick={() => setStartNow(false)}>
-                {t(lang, "form.pickTime")}
-              </Chip>
-            </div>
-            {!startNow && (
-              <input
-                id="start"
-                className="field tabular !py-4 !text-lg"
-                type="datetime-local"
-                value={startAt}
-                onChange={(e) => setStartAt(e.target.value)}
-                aria-label={t(lang, "form.firstDose")}
-                required
-              />
-            )}
-          </Section>
-        </>
-      )}
+            ))}
+            <Chip on={hours === "other"} onClick={() => setHours("other")}>
+              {t(lang, "form.other")}
+            </Chip>
+          </div>
+          <Reveal show={hours === "other"}>
+            <input
+              className="field tabular !w-40"
+              type="number"
+              inputMode="decimal"
+              min="0.5"
+              max="168"
+              step="0.5"
+              value={otherHours}
+              onChange={(e) => setOtherHours(e.target.value)}
+              aria-label={t(lang, "form.hours")}
+              required={type === "interval" && hours === "other"}
+            />
+          </Reveal>
+        </Section>
+
+        <Section title={t(lang, "form.firstDose")}>
+          <div className="flex gap-2">
+            <Chip wide on={startNow} onClick={() => setStartNow(true)}>
+              {t(lang, "form.now")}
+            </Chip>
+            <Chip wide on={!startNow} onClick={() => setStartNow(false)}>
+              {t(lang, "form.pickTime")}
+            </Chip>
+          </div>
+          <Reveal show={!startNow}>
+            <input
+              id="start"
+              className="field tabular"
+              type="datetime-local"
+              value={startAt}
+              onChange={(e) => setStartAt(e.target.value)}
+              aria-label={t(lang, "form.firstDose")}
+              required={type === "interval" && !startNow}
+            />
+          </Reveal>
+        </Section>
+      </Reveal>
 
       <Section title={t(lang, "form.howLong")}>
         <div className="flex flex-wrap gap-2">
@@ -374,10 +356,10 @@ export function MedicineForm({
             {t(lang, "form.other")}
           </Chip>
         </div>
-        {days === "other" && (
+        <Reveal show={days === "other"}>
           <div className="flex items-center gap-3">
             <input
-              className="field tabular !w-32 !py-4 !text-xl"
+              className="field tabular !w-32"
               type="number"
               inputMode="numeric"
               min="1"
@@ -385,23 +367,25 @@ export function MedicineForm({
               value={otherDays}
               onChange={(e) => setOtherDays(e.target.value)}
               aria-label={t(lang, "form.days")}
-              required
+              required={days === "other"}
             />
-            <span className="text-lg text-ink/60">{t(lang, "form.days").toLowerCase()}</span>
+            <span className="text-ink/60">{t(lang, "form.days").toLowerCase()}</span>
           </div>
-        )}
+        </Reveal>
       </Section>
 
-      {summary && (
-        <p className="rounded-3xl bg-ink/6 p-5 text-lg font-semibold leading-snug">
+      <Reveal show={!!summary}>
+        <p className="rounded-3xl bg-surface p-4 font-semibold leading-snug">
           {name.trim() ? `${name.trim()}: ` : ""}
-          {summary}
+          {shownSummary}
         </p>
-      )}
+      </Reveal>
 
-      {error && <p className="text-lg font-semibold text-alert">{error}</p>}
+      <Reveal show={!!error}>
+        <p className="font-semibold text-alert">{shownError}</p>
+      </Reveal>
 
-      <button type="submit" disabled={saving} className="pill pill-solid w-full !py-5 !text-xl">
+      <button type="submit" disabled={saving} className="pill pill-solid w-full !py-4 !text-base">
         {saving ? t(lang, "common.saving") : isEdit ? t(lang, "form.save") : t(lang, "form.add")}
       </button>
     </form>

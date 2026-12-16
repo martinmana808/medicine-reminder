@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { pendingActions } from "@/lib/outbox";
 import { t, type Lang } from "@/lib/i18n";
+import { Reveal, useLast } from "@/components/Reveal";
 
 /** Small note when offline or when changes are waiting to sync. */
 export function SyncStatus({ lang }: { lang: Lang }) {
@@ -23,10 +24,16 @@ export function SyncStatus({ lang }: { lang: Lang }) {
       window.removeEventListener("offline", update);
     };
   }, []);
-  if (online && pending === 0) return null;
+  const text =
+    online && pending === 0
+      ? null
+      : [!online && t(lang, "today.offline"), pending > 0 && t(lang, "today.pending", { n: pending })]
+          .filter(Boolean)
+          .join(" ");
+  const shown = useLast(text);
   return (
-    <p className="text-sm text-ink/60">
-      {!online && t(lang, "today.offline")} {pending > 0 && t(lang, "today.pending", { n: pending })}
-    </p>
+    <Reveal show={!!text}>
+      <p className="text-sm text-ink/60">{shown}</p>
+    </Reveal>
   );
 }

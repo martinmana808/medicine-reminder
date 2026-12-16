@@ -43,7 +43,13 @@ export const actionSchema = z.discriminatedUnion("kind", [
 ]);
 export type Action = z.infer<typeof actionSchema>;
 
-export type ActionResult = { status: number; body: { ok: boolean; message?: string; replay?: boolean } };
+export type ActionResult = {
+  status: number;
+  body: { ok: boolean; message?: string; replay?: boolean };
+  /** Whose medicines these are, and what was newly taken (caregivers are told). */
+  userId?: string;
+  taken?: { medicineId: number; at: Date }[];
+};
 
 export async function applyAction(action: Action, sessionUserId: string | null): Promise<ActionResult> {
   let userId = sessionUserId;
@@ -62,16 +68,22 @@ export async function applyAction(action: Action, sessionUserId: string | null):
     const { language, timezone } = await getSettings(userId);
     let ok = true;
     let message: string | undefined;
+    const taken: { medicineId: number; at: Date }[] = [];
     switch (action.kind) {
       case "notifTake": {
         const ids = claims!.ds ?? [claims!.d];
         let any = false;
-        for (const doseId of ids) any = (await takeDoseFromReminder(userId, doseId, new Date(action.at))) || any;
+        for (const doseId of ids) {
+          const r = await takeDoseFromReminder(userId, doseId, new Date(action.at));
+          if (r) any = true;
+          if (r?.kind === "taken") taken.push({ medicineId: r.medicineId, at: new Date(action.at) });
+        }
         ok = any;
         break;
       }
       case "takeSlot": {
         const r = await takeSlot(userId, action.medicineId, new Date(action.slot), new Date(action.at));
+        if (r.kind === "taken") taken.push({ medicineId: action.medicineId, at: new Date(action.at) });
         if (r.kind === "not_found") ok = false;
         else if (r.kind === "already")
           message = t(language, "result.already", {
@@ -79,14 +91,18 @@ export async function applyAction(action: Action, sessionUserId: string | null):
           });
         break;
       }
-      case "check":
-        ok = (await checkMoment(userId, action.medicineId, action.momentId, action.day, new Date(action.at))) !== "not_found";
+      case "check": {
+        const r = await checkMoment(userId, action.medicineId, action.momentId, action.day, new Date(action.at));
+        if (r === "taken") taken.push({ medicineId: action.medicineId, at: new Date(action.at) });
+        ok = r !== "not_found";
         break;
+      }
       case "uncheck":
         ok = await uncheckMoment(userId, action.medicineId, action.momentId, action.day);
         break;
       case "take": {
         const r = await takeMedicine(userId, action.medicineId, new Date(action.at), action.timeEntered);
+        if (r.kind === "taken") taken.push({ medicineId: action.medicineId, at: r.takenAt });
         if (r.kind === "not_found") ok = false;
         else if (r.kind === "already")
           message = t(language, "result.already", {
@@ -123,7 +139,7 @@ export async function applyAction(action: Action, sessionUserId: string | null):
       }
     }
     // A not-found target is final (e.g. the medicine was deleted): don't retry it.
-    return { status: ok ? 200 : 404, body: { ok, message } };
+    return { status: ok ? 200 : 404, body: { ok, message }, userId, taken };
   } catch (err) {
     await releaseAction(action.id);
     throw err;

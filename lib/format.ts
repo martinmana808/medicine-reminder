@@ -61,3 +61,8 @@ export function fmtLongDay(d: Date, tz: string, lang: Lang): string {
   const s = dt(d, tz, lang).toFormat(lang === "es" ? "cccc d 'de' LLLL" : "cccc d LLLL");
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
+
+/** "14 December" / "14 de diciembre". */
+export function fmtDate(d: Date, tz: string, lang: Lang): string {
+  return dt(d, tz, lang).toFormat(lang === "es" ? "d 'de' LLLL" : "d LLLL");
+}

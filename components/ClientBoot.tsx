@@ -5,12 +5,22 @@ import { useEffect } from "react";
 import { flushOutbox, pendingActions } from "@/lib/outbox";
 
 /**
- * Registers the service worker and keeps the offline queue moving: sends
+ * Turns off pinch zoom on iPhone. Registers the service worker and keeps the
+ * offline queue moving: sends
  * anything queued when the app opens and whenever the phone comes back online,
  * then refreshes the screen.
  */
 export function ClientBoot() {
   const router = useRouter();
+  // No pinch zoom: Safari ignores user-scalable=no, but obeys these.
+  useEffect(() => {
+    const stop = (e: Event) => e.preventDefault();
+    const names = ["gesturestart", "gesturechange", "gestureend"];
+    for (const n of names) document.addEventListener(n, stop, { passive: false });
+    return () => {
+      for (const n of names) document.removeEventListener(n, stop);
+    };
+  }, []);
   useEffect(() => {
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js").catch(() => {});

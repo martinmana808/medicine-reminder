@@ -13,6 +13,7 @@ import type {
   Check,
   CreateMedicineInput,
   Dose,
+  Pause,
   DoseWithMedicine,
   Medicine,
   Moment,
@@ -20,7 +21,8 @@ import type {
   UserSettings,
 } from "./types";
 import { isLang, type Lang } from "./i18n";
-import { labelHintMinutes, placementIndex, timeMinutes } from "./moments-shared";
+import { placementIndex, roughTime, timeMinutes } from "./moments-shared";
+import { NOT_TAKEN_AFTER_MS } from "./today";
 
 const DAY_MS = 86_400_000;
 
@@ -38,6 +40,7 @@ type MedicineRow = {
   end_at: Date | null;
   next_due_at: Date | null;
   active: boolean;
+  paused_at: Date | null;
   created_at: Date;
 };
 
@@ -64,6 +67,7 @@ function toMedicine(r: MedicineRow): Medicine {
     endAt: r.end_at,
     nextDueAt: r.next_due_at,
     active: r.active,
+    pausedAt: r.paused_at,
     createdAt: r.created_at,
   };
 }
@@ -173,8 +177,8 @@ export async function createMedicine(
     const { next, active } = planState(spec, input.startAt, endAt, null, now, timezone, true);
     const rows = await c.query<MedicineRow>(
       `insert into medicines
-         (user_id, name, type, interval_hours, daily_times, moment_ids, start_at, end_at, next_due_at, active)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         (user_id, name, type, interval_hours, daily_times, moment_ids, start_at, end_at, next_due_at, active, created_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
        returning *`,
       [
         userId,
@@ -187,6 +191,7 @@ export async function createMedicine(
         endAt,
         next,
         active,
+        now,
       ],
     );
     return toMedicine(rows.rows[0]);
@@ -241,10 +246,12 @@ export async function updateMedicine(
     if (next && latest && next.getTime() <= latest.scheduledAt.getTime()) {
       ({ next, active } = planState(spec, input.startAt, endAt, latest, now, timezone));
     }
+    // A paused medicine keeps no next dose; resuming plans it again.
     const rows = await c.query<MedicineRow>(
       `update medicines set
          name = $3, type = $4, interval_hours = $5, daily_times = $6, moment_ids = $11,
-         start_at = $7, end_at = $8, next_due_at = $9, active = $10
+         start_at = $7, end_at = $8, active = $10,
+         next_due_at = case when paused_at is null then $9::timestamptz else null end
        where id = $1 and user_id = $2
        returning *`,
       [
@@ -271,6 +278,70 @@ export async function deleteMedicine(userId: string, id: number): Promise<boolea
     userId,
   ]);
   return rows.length > 0;
+}
+
+/** Whose medicine this is (for checking a caregiver may change it). */
+export async function medicineOwner(id: number): Promise<string | null> {
+  if (!Number.isSafeInteger(id)) return null;
+  const rows = await query<{ user_id: string }>("select user_id from medicines where id = $1", [id]);
+  return rows[0]?.user_id ?? null;
+}
+
+/**
+ * Pause a medicine (e.g. no aspirin the week before surgery): no reminders,
+ * off Today, nothing deleted. A dose that came due in the last two hours and
+ * wasn't taken is dropped (she's been told not to take it); older ones stay
+ * as not taken.
+ */
+export async function pauseMedicine(userId: string, id: number, now = new Date()): Promise<boolean> {
+  return tx(async (c) => {
+    const med = await lockMedicine(c, userId, id);
+    if (!med) return false;
+    if (med.pausedAt) return true;
+    await c.query(
+      "delete from doses where medicine_id = $1 and status = 'due' and scheduled_at > $2",
+      [id, new Date(now.getTime() - NOT_TAKEN_AFTER_MS)],
+    );
+    await c.query("update doses set status = 'missed', remind_at = null where medicine_id = $1 and status = 'due'", [id]);
+    await c.query("update medicines set paused_at = $2, next_due_at = null where id = $1", [id, now]);
+    return true;
+  });
+}
+
+/** Back on: the plan starts again from now (the paused days are not caught up). */
+export async function resumeMedicine(userId: string, id: number, now = new Date()): Promise<boolean> {
+  const { timezone } = await getSettings(userId);
+  return tx(async (c) => {
+    const med = await lockMedicine(c, userId, id);
+    if (!med) return false;
+    if (!med.pausedAt) return true;
+    await c.query("insert into medicine_pauses (medicine_id, from_at, to_at) values ($1, $2, $3)", [
+      id,
+      med.pausedAt,
+      now,
+    ]);
+    const latest = await latestDose(c, id);
+    let { next, active } = planState(specOf(med), med.startAt, med.endAt, null, now, timezone, true);
+    if (next && latest && next.getTime() <= latest.scheduledAt.getTime()) {
+      ({ next, active } = planState(specOf(med), med.startAt, med.endAt, latest, now, timezone));
+    }
+    await c.query("update medicines set paused_at = null, next_due_at = $2, active = $3 where id = $1", [
+      id,
+      next,
+      active,
+    ]);
+    return true;
+  });
+}
+
+/** Finished pauses of a person's medicines that ended after `since`. */
+export async function listPauses(userId: string, since: Date): Promise<Pause[]> {
+  const rows = await query<{ medicine_id: number; from_at: Date; to_at: Date }>(
+    `select p.medicine_id, p.from_at, p.to_at from medicine_pauses p join medicines m on m.id = p.medicine_id
+     where m.user_id = $1 and p.to_at > $2`,
+    [userId, since],
+  );
+  return rows.map((r) => ({ medicineId: r.medicine_id, from: r.from_at, to: r.to_at }));
 }
 
 // ---------- dose engine (DB side) ----------
@@ -558,7 +629,7 @@ export async function sweep(now = new Date()): Promise<DueReminder[]> {
   const due = await query<MedicineRow & { timezone: string | null; language: string | null }>(
     `select m.*, s.timezone, s.language
      from medicines m left join user_settings s on s.user_id = m.user_id
-     where m.active and m.next_due_at is not null and m.next_due_at <= $1`,
+     where m.active and m.paused_at is null and m.next_due_at is not null and m.next_due_at <= $1`,
     [now],
   );
   const out: DueReminder[] = [];
@@ -572,7 +643,7 @@ export async function sweep(now = new Date()): Promise<DueReminder[]> {
         [row.id],
       );
       const med = lock.rows[0] ? toMedicine(lock.rows[0]) : null;
-      if (!med || !med.active || !med.nextDueAt || med.nextDueAt > now) return null;
+      if (!med || !med.active || med.pausedAt || !med.nextDueAt || med.nextDueAt > now) return null;
 
       const slot = catchUpSlot(specOf(med), med.nextDueAt, now, tz);
       if (med.endAt && slot.getTime() > med.endAt.getTime()) {
@@ -618,7 +689,7 @@ export async function sweep(now = new Date()): Promise<DueReminder[]> {
        remind_at = case when d.nudges + 1 < $2 then $1::timestamptz + $3 * interval '1 millisecond' else null end
      from medicines m left join user_settings s on s.user_id = m.user_id
      where m.id = d.medicine_id and d.remind_at is not null and d.remind_at <= $1
-       and d.status = 'due'
+       and d.status = 'due' and m.paused_at is null
      returning d.*, m.user_id, m.name as medicine_name, s.language`,
     [now, MAX_NUDGES, NUDGE_EVERY_MS],
   );
@@ -645,10 +716,17 @@ export async function sweep(now = new Date()): Promise<DueReminder[]> {
 
 // ---------- moments of the day ----------
 
-type MomentRow = { id: number; user_id: string; label: string | null; time: string | null; position: number };
+type MomentRow = {
+  id: number;
+  user_id: string;
+  label: string | null;
+  time: string | null;
+  usual_time: string | null;
+  position: number;
+};
 
 function toMoment(r: MomentRow): Moment {
-  return { id: r.id, label: r.label, time: r.time, position: r.position };
+  return { id: r.id, label: r.label, time: r.time, usualTime: r.usual_time, position: r.position };
 }
 
 export async function listMoments(userId: string): Promise<Moment[]> {
@@ -657,15 +735,21 @@ export async function listMoments(userId: string): Promise<Moment[]> {
 }
 
 /** Insert at a sensible place in the day; positions stay 0..n-1. */
-async function insertMoment(c: Q, userId: string, label: string | null, time: string | null): Promise<Moment> {
+async function insertMoment(
+  c: Q,
+  userId: string,
+  label: string | null,
+  time: string | null,
+  usualTime: string | null = null,
+): Promise<Moment> {
   await c.query("select pg_advisory_xact_lock(hashtext($1))", ["moments:" + userId]);
   const r = await c.query<MomentRow>("select * from moments where user_id = $1 order by position, id", [userId]);
-  const key = time ? timeMinutes(time) : labelHintMinutes(label!);
-  const at = placementIndex(r.rows, key);
+  const rough = roughTime({ label, time, usualTime });
+  const at = placementIndex(r.rows.map(toMoment), rough ? timeMinutes(rough) : null);
   await c.query("update moments set position = position + 1 where user_id = $1 and position >= $2", [userId, at]);
   const ins = await c.query<MomentRow>(
-    "insert into moments (user_id, label, time, position) values ($1, $2, $3, $4) returning *",
-    [userId, label, time, at],
+    "insert into moments (user_id, label, time, usual_time, position) values ($1, $2, $3, $4, $5) returning *",
+    [userId, label, time, label ? usualTime : null, at],
   );
   await renumber(c, userId);
   return toMoment(ins.rows[0]);
@@ -688,17 +772,25 @@ async function ensureTimeMoment(c: Q, userId: string, time: string): Promise<Mom
 
 export async function createMoment(
   userId: string,
-  input: { label: string } | { time: string },
+  input: { label: string; usualTime?: string | null } | { time: string },
 ): Promise<Moment> {
   return tx(async (c) => {
     if ("time" in input) return ensureTimeMoment(c, userId, input.time);
     const label = input.label.trim();
+    const usualTime = input.usualTime ?? null;
     const same = await c.query<MomentRow>(
       "select * from moments where user_id = $1 and lower(label) = lower($2)",
       [userId, label],
     );
-    if (same.rows[0]) return toMoment(same.rows[0]);
-    return insertMoment(c, userId, label, null);
+    if (same.rows[0]) {
+      // Already there: take the rough time if one was given.
+      if (usualTime && usualTime !== same.rows[0].usual_time) {
+        await c.query("update moments set usual_time = $2 where id = $1", [same.rows[0].id, usualTime]);
+        return toMoment({ ...same.rows[0], usual_time: usualTime });
+      }
+      return toMoment(same.rows[0]);
+    }
+    return insertMoment(c, userId, label, null, usualTime);
   });
 }
 
@@ -712,13 +804,14 @@ async function medicinesUsing(c: Q, userId: string, momentId: number): Promise<M
 }
 
 /**
- * Rename a label, or change a time (every medicine at that time moves with
- * it). Returns false if not found or the new time is already a moment.
+ * Rename a label (and/or change its rough time), or change a time (every
+ * medicine at that time moves with it). Returns false if not found or the new
+ * time is already a moment.
  */
 export async function updateMoment(
   userId: string,
   id: number,
-  patch: { label?: string; time?: string },
+  patch: { label?: string; usualTime?: string; time?: string },
   now = new Date(),
 ): Promise<boolean> {
   const { timezone } = await getSettings(userId);
@@ -726,8 +819,12 @@ export async function updateMoment(
     const r = await c.query<MomentRow>("select * from moments where id = $1 and user_id = $2 for update", [id, userId]);
     const m = r.rows[0];
     if (!m) return false;
-    if (m.label !== null && patch.label) {
-      await c.query("update moments set label = $2 where id = $1", [id, patch.label.trim()]);
+    if (m.label !== null && (patch.label || patch.usualTime)) {
+      await c.query("update moments set label = coalesce($2, label), usual_time = coalesce($3, usual_time) where id = $1", [
+        id,
+        patch.label?.trim() || null,
+        patch.usualTime ?? null,
+      ]);
       return true;
     }
     if (m.time !== null && patch.time && patch.time !== m.time) {
@@ -744,7 +841,7 @@ export async function updateMoment(
         if (next && latest && next.getTime() <= latest.scheduledAt.getTime()) {
           ({ next, active } = planState(specOf(fresh), fresh.startAt, fresh.endAt, latest, now, timezone));
         }
-        if (med.active) {
+        if (med.active && !med.pausedAt) {
           await c.query("update medicines set next_due_at = $2, active = $3 where id = $1", [med.id, next, active]);
         }
       }
@@ -835,17 +932,27 @@ export async function takeSlot(
   });
 }
 
-/** Notification "Taken" for one dose of a daily medicine (an interval one uses takeMedicine). */
-export async function takeDoseFromReminder(userId: string, doseId: number, at: Date): Promise<boolean> {
+/**
+ * Notification "Taken" for one dose of a daily medicine (an interval one uses
+ * takeMedicine). Null when the dose isn't found; else the medicine and the result.
+ */
+export async function takeDoseFromReminder(
+  userId: string,
+  doseId: number,
+  at: Date,
+): Promise<{ medicineId: number; kind: TakeResult["kind"] } | null> {
   const r = await query<{ medicine_id: number; scheduled_at: Date; type: string }>(
     `select d.medicine_id, d.scheduled_at, m.type from doses d join medicines m on m.id = d.medicine_id
      where d.id = $1 and m.user_id = $2`,
     [doseId, userId],
   );
   const d = r[0];
-  if (!d) return false;
-  if (d.type === "interval") return (await takeMedicine(userId, d.medicine_id, at, false)).kind !== "not_found";
-  return (await takeSlot(userId, d.medicine_id, d.scheduled_at, at)).kind !== "not_found";
+  if (!d) return null;
+  const res =
+    d.type === "interval"
+      ? await takeMedicine(userId, d.medicine_id, at, false)
+      : await takeSlot(userId, d.medicine_id, d.scheduled_at, at);
+  return res.kind === "not_found" ? null : { medicineId: d.medicine_id, kind: res.kind };
 }
 
 /** Tick a label moment ("Con la comida") for a medicine on a day. */
