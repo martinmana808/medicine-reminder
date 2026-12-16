@@ -2,6 +2,7 @@ import { BadInput, createMedicine } from "@/lib/repo";
 import { apiUserId } from "@/lib/session";
 import { ownerFor } from "@/lib/care";
 import { medicineSchema, toCreateInput } from "@/lib/validation";
+import { rearmAfterResponse } from "@/lib/wake";
 
 export const dynamic = "force-dynamic";
 
@@ -21,5 +22,6 @@ export async function POST(req: Request) {
     throw e;
   });
   if (!med) return Response.json({ error: "validation" }, { status: 400 });
+  rearmAfterResponse();
   return Response.json({ id: med.id }, { status: 201 });
 }

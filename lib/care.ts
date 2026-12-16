@@ -254,11 +254,20 @@ export async function lateItems(patientId: string, now = new Date()): Promise<La
 
   // Label moments ("With lunch"): no tick by two hours after the rough time.
   const today = DateTime.fromJSDate(now).setZone(tz).startOf("day");
-  const days = [today.minus({ days: 1 }), today];
+  for (const it of await labelItems(patientId, tz, [today.minus({ days: 1 }), today])) {
+    if (it.deadline > now || it.deadline.getTime() <= now.getTime() - ALERT_WINDOW_MS) continue;
+    out.push(it);
+  }
+  return out;
+}
+
+/** Label-moment medicines not ticked on these days, each with the time it turns "not taken". */
+async function labelItems(patientId: string, tz: string, days: DateTime[]): Promise<LateItem[]> {
+  const out: LateItem[] = [];
   const [moments, meds, checks, pauses] = await Promise.all([
     listMoments(patientId),
     listMedicines(patientId),
-    listChecks(patientId, days[0].toFormat("yyyy-MM-dd"), days[1].toFormat("yyyy-MM-dd")),
+    listChecks(patientId, days[0].toFormat("yyyy-MM-dd"), days[days.length - 1].toFormat("yyyy-MM-dd")),
     listPauses(patientId, days[0].toJSDate()),
   ]);
   for (const mo of moments) {
@@ -269,7 +278,6 @@ export async function lateItems(patientId: string, now = new Date()): Promise<La
       const day = dayStart.toFormat("yyyy-MM-dd");
       const at = atClock(dayStart, rough);
       const deadline = new Date(at.getTime() + NOT_TAKEN_AFTER_MS);
-      if (deadline > now || deadline.getTime() <= now.getTime() - ALERT_WINDOW_MS) continue;
       for (const med of meds) {
         if (med.type !== "daily" || !med.active || !med.momentIds?.includes(mo.id)) continue;
         if (!runsOnDay(med, day, tz) || med.createdAt > at || pausedAt(med, pauses, at)) continue;
@@ -285,6 +293,36 @@ export async function lateItems(patientId: string, now = new Date()): Promise<La
     }
   }
   return out;
+}
+
+/**
+ * The next time, after `since`, that a caregiver may have to hear "not taken":
+ * two hours after a dose still not taken, or after a label moment's rough time
+ * with no tick. Only for people whose caregivers want to hear about misses.
+ */
+export async function nextCareDeadline(since: Date): Promise<Date | null> {
+  const patients = await query<{ patient_id: string }>(
+    "select distinct patient_id from care_links where notify in ('all', 'missed')",
+  );
+  let best: Date | null = null;
+  for (const { patient_id: patientId } of patients) {
+    const candidates: Date[] = [];
+    const [dose] = await query<{ at: Date | null }>(
+      `select min(d.scheduled_at) as at from doses d join medicines m on m.id = d.medicine_id
+       where m.user_id = $1 and m.paused_at is null
+         and d.status in ('due', 'missed') and d.scheduled_at > $2`,
+      [patientId, new Date(since.getTime() - NOT_TAKEN_AFTER_MS)],
+    );
+    if (dose?.at) candidates.push(new Date(dose.at.getTime() + NOT_TAKEN_AFTER_MS));
+
+    const { timezone: tz } = await getSettings(patientId);
+    const today = DateTime.fromJSDate(since).setZone(tz).startOf("day");
+    for (const it of await labelItems(patientId, tz, [today.minus({ days: 1 }), today, today.plus({ days: 1 })])) {
+      if (it.deadline > since) candidates.push(it.deadline);
+    }
+    for (const c of candidates) if (!best || c < best) best = c;
+  }
+  return best;
 }
 
 /** True the first time a key is claimed (both reminder clocks may run at once). */

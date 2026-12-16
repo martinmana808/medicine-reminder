@@ -79,13 +79,27 @@ Web Push (VAPID) · Vercel · Upstash QStash.
 
 ## Reminder clocks
 
-Both run the same idempotent sweep over every user's medicines:
+The clock wakes the database only when something is due. Neon's free plan
+gives 100 compute-hours a month and sleeps after 5 idle minutes; a clock every
+5 minutes kept it awake all day (~160 h a month, cut off on the 19th in
+December 2026).
 
-1. **Primary:** QStash schedule every 5 min → `GET /api/cron` (secret forwarded as
-   `X-Cron-Secret`).
-2. **Backup:** Vercel Schedules (`vercel.json`) every 15 min → `GET /api/cron/backup`
-   (`Authorization: Bearer $CRON_SECRET`). If QStash hasn't run for 30 min, the
-   backup pushes one alert a day to `ADMIN_EMAIL`'s devices.
+All of them run the same idempotent sweep over every user's medicines:
+
+1. **Wake-ups:** after every clock tick, and after every change in the app (a
+   take, undo or snooze, a medicine added, changed, paused or deleted, a moment
+   moved, a caregiver joining), the app asks QStash for ONE `GET /api/cron` at
+   the next time something is due: a dose, a follow-up or snooze, a caregiver's
+   "not taken" two hours late. `lib/wake.ts` (`nextWakeAt`, `armClock`).
+2. **Primary:** QStash schedule every 3 hours → `GET /api/cron` (secret forwarded
+   as `X-Cron-Secret`), in case a wake-up is ever lost.
+3. **Backup:** Vercel Schedules (`vercel.json`) every 3 hours, at the same time
+   → `GET /api/cron/backup` (`Authorization: Bearer $CRON_SECRET`). If QStash
+   hasn't run for 4 hours, the backup pushes one alert a day to `ADMIN_EMAIL`'s
+   devices.
+
+Wake-ups are only sent from Vercel (`BETTER_AUTH_URL` must be the public https
+address); locally nothing is armed.
 
 ## Offline
 

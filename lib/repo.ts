@@ -714,6 +714,23 @@ export async function sweep(now = new Date()): Promise<DueReminder[]> {
   return out;
 }
 
+/**
+ * The next time, after `since`, that the sweep has something to send: a dose
+ * coming due, or a follow-up / snooze of a dose not marked yet (all users).
+ */
+export async function nextReminderAt(since: Date): Promise<Date | null> {
+  const rows = await query<{ at: Date | null }>(
+    `select least(
+       (select min(next_due_at) from medicines
+        where active and paused_at is null and next_due_at > $1),
+       (select min(d.remind_at) from doses d join medicines m on m.id = d.medicine_id
+        where d.status = 'due' and m.paused_at is null and d.remind_at > $1)
+     ) as at`,
+    [since],
+  );
+  return rows[0]?.at ?? null;
+}
+
 // ---------- moments of the day ----------
 
 type MomentRow = {

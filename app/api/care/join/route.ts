@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { joinCare } from "@/lib/care";
 import { apiUserId } from "@/lib/session";
+import { rearmAfterResponse } from "@/lib/wake";
 
 export const dynamic = "force-dynamic";
 
@@ -19,5 +20,6 @@ export async function POST(req: Request) {
   if (r.kind === "limited") return Response.json({ error: "limited" }, { status: 429 });
   if (r.kind === "invalid") return Response.json({ error: "invalid" }, { status: 404 });
   if (r.kind === "self") return Response.json({ error: "self" }, { status: 409 });
+  rearmAfterResponse(); // the new caregiver may have to hear "not taken"
   return Response.json({ patient: r.patient, already: r.kind === "already" });
 }

@@ -1,6 +1,7 @@
 import { updateSettings } from "@/lib/repo";
 import { apiUserId } from "@/lib/session";
 import { isLang } from "@/lib/i18n";
+import { rearmAfterResponse } from "@/lib/wake";
 
 export const dynamic = "force-dynamic";
 
@@ -29,5 +30,6 @@ export async function POST(req: Request) {
     timezone: body.timezone,
     onboarded: body.onboarded,
   });
+  if (body.timezone !== undefined) rearmAfterResponse();
   return Response.json({ ok: true });
 }

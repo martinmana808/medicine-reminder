@@ -2,6 +2,7 @@ import { BadInput, deleteMedicine, medicineOwner, updateMedicine } from "@/lib/r
 import { apiUserId } from "@/lib/session";
 import { canManage } from "@/lib/care";
 import { medicineSchema, toCreateInput } from "@/lib/validation";
+import { rearmAfterResponse } from "@/lib/wake";
 
 export const dynamic = "force-dynamic";
 
@@ -31,6 +32,7 @@ export async function PUT(req: Request, { params }: Ctx) {
     throw e;
   }
   if (!med) return Response.json({ error: "not found" }, { status: 404 });
+  rearmAfterResponse();
   return Response.json({ id: med.id });
 }
 
@@ -40,5 +42,6 @@ export async function DELETE(req: Request, { params }: Ctx) {
   const id = Number((await params).id);
   const owner = await allowed(userId, id);
   const ok = owner ? await deleteMedicine(owner, id) : false;
+  if (ok) rearmAfterResponse();
   return ok ? Response.json({ ok: true }) : Response.json({ error: "not found" }, { status: 404 });
 }

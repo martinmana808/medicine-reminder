@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { deleteMoment, listMoments, moveMoment, updateMoment } from "@/lib/repo";
 import { apiUserId } from "@/lib/session";
+import { rearmAfterResponse } from "@/lib/wake";
 
 export const dynamic = "force-dynamic";
 
@@ -25,6 +26,7 @@ export async function PATCH(req: Request, { params }: Ctx) {
   const p = parsed.data;
   const ok = "move" in p ? await moveMoment(userId, id, p.move === "up" ? -1 : 1) : await updateMoment(userId, id, p);
   if (!ok) return Response.json({ error: "conflict" }, { status: 409 });
+  rearmAfterResponse(); // a new time moves every medicine at that time
   return Response.json({ moments: await listMoments(userId) });
 }
 
@@ -34,5 +36,6 @@ export async function DELETE(req: Request, { params }: Ctx) {
   const r = await deleteMoment(userId, Number((await params).id));
   if (r.kind === "not_found") return Response.json({ error: "not found" }, { status: 404 });
   if (r.kind === "in_use") return Response.json({ error: "in_use", names: r.names }, { status: 409 });
+  rearmAfterResponse();
   return Response.json({ moments: await listMoments(userId) });
 }

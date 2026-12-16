@@ -2,6 +2,7 @@ import { z } from "zod";
 import { medicineOwner, pauseMedicine, resumeMedicine } from "@/lib/repo";
 import { apiUserId } from "@/lib/session";
 import { canManage } from "@/lib/care";
+import { rearmAfterResponse } from "@/lib/wake";
 
 export const dynamic = "force-dynamic";
 
@@ -17,5 +18,6 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const parsed = body.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: "validation" }, { status: 400 });
   const ok = parsed.data.paused ? await pauseMedicine(owner, id) : await resumeMedicine(owner, id);
+  if (ok) rearmAfterResponse();
   return ok ? Response.json({ ok: true }) : Response.json({ error: "not found" }, { status: 404 });
 }

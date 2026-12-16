@@ -1,21 +1,29 @@
 import { beat, getSettings, lastBeat, sweep, userIdByEmail } from "./repo";
-import { sendToUser } from "./push";
+import { sendToUser, type PushPayload } from "./push";
 import { pruneCare, sendCareAlerts } from "./care";
+import { armClock, qstashPublish, type Publish } from "./wake";
 import { makeActionToken } from "./tokens";
 import { fmtTime } from "./format";
 import { t } from "./i18n";
 
-const PRIMARY_STALE_MS = 30 * 60_000;
+/** QStash rings at least every 3 hours (its schedule), plus at every dose. */
+const PRIMARY_STALE_MS = 4 * 60 * 60_000;
 const ALERT_EVERY_MS = 24 * 60 * 60_000;
 
 export type Clock = "qstash" | "vercel";
 
+type Send = (userId: string, payload: PushPayload) => Promise<{ sent: number }>;
+
 /**
- * One tick of a reminder clock. Both clocks (QStash every 5 min, Vercel
- * Schedules every 15 min as backup) call this; the sweep is idempotent, so
- * running both never double-sends.
+ * One tick of a reminder clock. QStash rings when something is due (each tick
+ * arms the next one, see wake.ts) and every 3 hours; Vercel Schedules every 3
+ * hours as backup. The sweep is idempotent, so running both never double-sends.
  */
-export async function runClock(clock: Clock, now = new Date()) {
+export async function runClock(
+  clock: Clock,
+  now = new Date(),
+  { publish = qstashPublish, send = sendToUser }: { publish?: Publish; send?: Send } = {},
+) {
   await beat(clock, now);
   const reminders = await sweep(now);
 
@@ -36,7 +44,7 @@ export async function runClock(clock: Clock, now = new Date()) {
     const many = group.length > 1;
     let title = many ? t(lang, "push.groupTitle", { time }) : t(lang, "push.title", { name: first.medicineName });
     if (group.some((r) => r.repeat)) title = t(lang, "push.repeatTitle", { title });
-    const res = await sendToUser(first.userId, {
+    const res = await send(first.userId, {
       title,
       body: many ? names.join(", ") : t(lang, "push.body", { time }),
       url: "/",
@@ -55,22 +63,28 @@ export async function runClock(clock: Clock, now = new Date()) {
   }
 
   // Caregivers: medicines two hours late (sent once per caregiver and item).
-  const care = await sendCareAlerts(now).catch((err) => {
+  const care = await sendCareAlerts(now, send).catch((err) => {
     console.error("care alerts failed", err);
     return 0;
   });
 
   let alerted = false;
   if (clock === "vercel") {
-    alerted = await alertIfPrimaryStopped(now);
+    alerted = await alertIfPrimaryStopped(now, send);
     await pruneCare(now).catch(() => {});
   }
 
-  return { clock, reminders: reminders.length, sent, care, alerted };
+  // Ring again when the next thing is due.
+  const wake = await armClock(now, now, publish).catch((err) => {
+    console.error("arming the reminder clock failed", err);
+    return null;
+  });
+
+  return { clock, reminders: reminders.length, sent, care, alerted, wake: wake?.toISOString() ?? null };
 }
 
 /** The backup clock tells the admin once a day if the primary clock went quiet. */
-async function alertIfPrimaryStopped(now: Date): Promise<boolean> {
+async function alertIfPrimaryStopped(now: Date, send: Send): Promise<boolean> {
   const admin = process.env.ADMIN_EMAIL;
   if (!admin) return false;
   const primary = await lastBeat("qstash");
@@ -80,7 +94,7 @@ async function alertIfPrimaryStopped(now: Date): Promise<boolean> {
   const adminId = await userIdByEmail(admin);
   if (!adminId) return false;
   const { language } = await getSettings(adminId);
-  await sendToUser(adminId, {
+  await send(adminId, {
     title: t(language, "push.clockTitle"),
     body: t(language, "push.clockBody"),
     url: "/",

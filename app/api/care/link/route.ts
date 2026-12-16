@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { removeLink, setNotify } from "@/lib/care";
 import { apiUserId } from "@/lib/session";
+import { rearmAfterResponse } from "@/lib/wake";
 
 export const dynamic = "force-dynamic";
 
@@ -14,6 +15,7 @@ export async function PATCH(req: Request) {
   const parsed = patch.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: "invalid" }, { status: 400 });
   const ok = await setNotify(userId, parsed.data.patientId, parsed.data.notify);
+  if (ok) rearmAfterResponse();
   return Response.json({ ok }, { status: ok ? 200 : 404 });
 }
 
