@@ -13,9 +13,17 @@ it?" and "when's the next one?". English and Spanish. Free to host and run.
 Each person has an ordered list of moments: clock times (`6:00`, with
 reminders) and labels with no exact time (`Con la comida`, `Antes de dormir`: a
 tick on Today, no reminder, but a rough time such as 13:00). Daily medicines are attached to moments; Today shows
-the day moment by moment, the current one outlined, with "Taken" per medicine
-and "I took them all". Moments are managed in Settings (move up/down, change a
-time — every medicine at that time moves — rename, delete if unused).
+the day moment by moment, the current one outlined, with "Mark taken" per
+medicine and "Mark all taken"; after the tap the row says "Taken 22:05", with
+Undo. Buttons say what they do, states say what happened. Moments are managed
+in Settings (move up/down, change a time — every medicine at that time moves —
+rename, delete if unused).
+
+**The day starts at 04:00, not midnight.** Both aunties stay up very late, so
+from 00:00 to 03:59 Today still shows the evening's day, a dose or tick from
+then counts for it, and History files it there; a moment at 1:00 is the end of
+its day. Reminders still go off at their real clock times. All of it comes from
+`lib/day.ts`.
 
 One reminder per dose time lists every medicine due then; if nothing is
 marked, it repeats after 15 and 30 minutes, then stops. Two hours past a dose's
@@ -26,7 +34,7 @@ still be ticked.
 
 Anyone can look after someone else. The person's phone shows a code in
 Settings → Caregivers: a QR and 6 numbers (one use, 24 hours). The caregiver
-taps **I'm a caregiver** (on an empty Today, or in Settings) and scans it with
+taps **Look after someone** (on an empty Today, or in Settings) and scans it with
 the camera inside Meds, or types the 6 numbers if they're apart. From then on:
 
 - Today, History and Medicines get a switch at the top (`Me · Rosa`). Today

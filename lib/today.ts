@@ -2,6 +2,9 @@ import { DateTime } from "luxon";
 import type { Check, Dose, Medicine, Moment, Pause } from "./types";
 import { momentName, roughTime } from "./moments-shared";
 import { pausedAt } from "./pause";
+import { appDayKey, appDayStart, atClock } from "./day";
+
+export { atClock };
 
 const DAY_MS = 86_400_000;
 
@@ -50,20 +53,15 @@ export interface TodayGroup {
   state: GroupState;
 }
 
-/** That day at "HH:MM" (the day's start in the person's zone). */
-export function atClock(dayStart: DateTime, hhmm: string): Date {
-  const [h, mi] = hhmm.split(":").map(Number);
-  return dayStart.set({ hour: h, minute: mi, second: 0, millisecond: 0 }).toJSDate();
-}
-
+/** Today's app day: 04:00 to 04:00 in the person's zone (see lib/day.ts). */
 export function dayBounds(now: Date, tz: string): { day: string; start: Date; end: Date } {
-  const start = DateTime.fromJSDate(now).setZone(tz).startOf("day");
+  const start = appDayStart(now, tz);
   return { day: start.toFormat("yyyy-MM-dd"), start: start.toJSDate(), end: start.plus({ days: 1 }).toJSDate() };
 }
 
 /** Is a label-moment medicine running on this local day? */
 export function runsOnDay(med: Medicine, day: string, tz: string): boolean {
-  const startDay = DateTime.fromJSDate(med.startAt).setZone(tz).toFormat("yyyy-MM-dd");
+  const startDay = appDayKey(med.startAt, tz);
   if (day < startDay) return false;
   if (!med.endAt) return true;
   const days = Math.max(1, Math.round((med.endAt.getTime() - med.startAt.getTime()) / DAY_MS));

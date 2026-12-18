@@ -1,11 +1,11 @@
 import { redirect } from "next/navigation";
-import { DateTime } from "luxon";
 import { requireUser } from "@/lib/session";
 import { listChecks, listHistory, listMedicines, listMoments, listPauses } from "@/lib/repo";
 import { dayKey, fmtDay, fmtTime } from "@/lib/format";
 import { t } from "@/lib/i18n";
 import { momentName, roughTime } from "@/lib/moments-shared";
 import { atClock, runsOnDay } from "@/lib/today";
+import { appDayStart } from "@/lib/day";
 import { pausedAt } from "@/lib/pause";
 import { HistoryRow } from "@/components/HistoryRow";
 import { HistoryCheckRow } from "@/components/HistoryCheckRow";
@@ -39,7 +39,7 @@ export default async function HistoryPage() {
   const { userId: owner, timezone: tz, other } = view;
   const readOnly = !!other;
   const now = new Date();
-  const today = DateTime.fromJSDate(now).setZone(tz).startOf("day");
+  const today = appDayStart(now, tz);
   const fromDay = today.minus({ days: LABEL_DAYS - 1 }).toFormat("yyyy-MM-dd");
   const todayKey = today.toFormat("yyyy-MM-dd");
 

@@ -4,6 +4,7 @@ import { query, tx } from "./db";
 import { getSettings, listChecks, listMedicines, listMoments, listPauses } from "./repo";
 import { sendToUser, type PushPayload } from "./push";
 import { NOT_TAKEN_AFTER_MS, atClock, runsOnDay } from "./today";
+import { appDayStart } from "./day";
 import { clockName, roughTime } from "./moments-shared";
 import { pausedAt } from "./pause";
 import { fmtTime } from "./format";
@@ -253,7 +254,7 @@ export async function lateItems(patientId: string, now = new Date()): Promise<La
   }
 
   // Label moments ("With lunch"): no tick by two hours after the rough time.
-  const today = DateTime.fromJSDate(now).setZone(tz).startOf("day");
+  const today = appDayStart(now, tz);
   for (const it of await labelItems(patientId, tz, [today.minus({ days: 1 }), today])) {
     if (it.deadline > now || it.deadline.getTime() <= now.getTime() - ALERT_WINDOW_MS) continue;
     out.push(it);
@@ -316,7 +317,7 @@ export async function nextCareDeadline(since: Date): Promise<Date | null> {
     if (dose?.at) candidates.push(new Date(dose.at.getTime() + NOT_TAKEN_AFTER_MS));
 
     const { timezone: tz } = await getSettings(patientId);
-    const today = DateTime.fromJSDate(since).setZone(tz).startOf("day");
+    const today = appDayStart(since, tz);
     for (const it of await labelItems(patientId, tz, [today.minus({ days: 1 }), today, today.plus({ days: 1 })])) {
       if (it.deadline > since) candidates.push(it.deadline);
     }

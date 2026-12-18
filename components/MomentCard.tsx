@@ -28,7 +28,7 @@ function hhmmNow() {
 }
 
 /**
- * One moment of the day on Today: its medicines, a big "Taken" for each, and
+ * One moment of the day on Today: its medicines, a big "Mark taken" for each, and
  * "I took them all". A done moment keeps its shape in a tint of the ink. Two
  * hours late, a medicine says "Not taken" but can still be ticked. For a
  * caregiver (readOnly) it only shows how it's going.
@@ -134,7 +134,9 @@ export function MomentCard({
             </span>
             {r.state === "taken" ? (
               <span className="flex shrink-0 items-center gap-3">
-                <span className="tabular font-semibold text-ink/60">✓ {r.takenTime}</span>
+                <span className="tabular font-semibold text-ink/60">
+                  ✓ {r.takenTime ? t(lang, "today.takenAt", { time: r.takenTime }) : t(lang, "today.taken")}
+                </span>
                 {r.canUndo && !readOnly && (
                   <button
                     className="py-2 text-sm font-semibold text-ink/60 underline underline-offset-4"

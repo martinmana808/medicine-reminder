@@ -2,6 +2,7 @@ import { DateTime } from "luxon";
 import type { Medicine, Moment } from "./types";
 import { t, localeOf, type Lang } from "./i18n";
 import { momentName } from "./moments-shared";
+import { appDayKey, appDayStart } from "./day";
 
 function dt(d: Date | string, tz: string, lang: Lang): DateTime {
   return DateTime.fromJSDate(new Date(d)).setZone(tz).setLocale(localeOf(lang));
@@ -15,26 +16,28 @@ export function fmtTime(d: Date | string, tz: string, lang: Lang = "en"): string
 /** "17:00", "tomorrow 09:00", "yesterday 21:00" or "Mon 3 Jun 09:00". */
 export function fmtWhen(d: Date | string, tz: string, now: Date, lang: Lang = "en"): string {
   const x = dt(d, tz, lang);
-  const today = DateTime.fromJSDate(now).setZone(tz);
+  // Today, tomorrow and yesterday are app days, which start at 04:00.
+  const day = appDayStart(d, tz);
+  const today = appDayStart(now, tz);
   const time = x.toFormat("HH:mm");
-  if (x.hasSame(today, "day")) return t(lang, "when.today", { time });
-  if (x.hasSame(today.plus({ days: 1 }), "day")) return t(lang, "when.tomorrow", { time });
-  if (x.hasSame(today.minus({ days: 1 }), "day")) return t(lang, "when.yesterday", { time });
+  if (day.hasSame(today, "day")) return t(lang, "when.today", { time });
+  if (day.hasSame(today.plus({ days: 1 }), "day")) return t(lang, "when.tomorrow", { time });
+  if (day.hasSame(today.minus({ days: 1 }), "day")) return t(lang, "when.yesterday", { time });
   return `${x.toFormat("ccc d LLL")} ${time}`;
 }
 
 /** Day heading for History: "Today", "Yesterday" or "Monday 3 June". */
 export function fmtDay(d: Date | string, tz: string, now: Date, lang: Lang = "en"): string {
-  const x = dt(d, tz, lang);
-  const today = DateTime.fromJSDate(now).setZone(tz);
+  const x = appDayStart(d, tz).setLocale(localeOf(lang));
+  const today = appDayStart(now, tz);
   if (x.hasSame(today, "day")) return t(lang, "history.today");
   if (x.hasSame(today.minus({ days: 1 }), "day")) return t(lang, "history.yesterday");
   return x.toFormat("cccc d LLLL");
 }
 
-/** Local day key (yyyy-MM-dd) for grouping. */
+/** App day key (yyyy-MM-dd) for grouping: 00:00–03:59 counts for the day before. */
 export function dayKey(d: Date | string, tz: string): string {
-  return DateTime.fromJSDate(new Date(d)).setZone(tz).toFormat("yyyy-MM-dd");
+  return appDayKey(d, tz);
 }
 
 function fmtHours(h: number): string {

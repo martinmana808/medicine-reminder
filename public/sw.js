@@ -99,8 +99,8 @@ self.addEventListener("push", (event) => {
     data: { token: data.token, url: data.url || "/" },
     actions: isDose
       ? [
-          { action: "taken", title: data.takenLabel || "Taken" },
-          { action: "snooze", title: data.snoozeLabel || "In 10 min" },
+          { action: "taken", title: data.takenLabel || "Mark taken" },
+          { action: "snooze", title: data.snoozeLabel || "Remind in 10 min" },
         ]
       : [],
   };
